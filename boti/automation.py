@@ -57,7 +57,10 @@ def automation_status(store, snapshot):
             campaign_issues.append({"channel": config.channel, "issues": list(dict.fromkeys(issues))})
 
     processing_ready = (
-        not settings["paused"] and not snapshot["disk"]["paused"] and snapshot["readiness"]["workers_ready"]
+        not settings["paused"]
+        and not snapshot["disk"]["paused"]
+        and snapshot["readiness"]["workers_ready"]
+        and not snapshot.get("memory", {}).get("paused")
     )
     sources_ready = bool(feeds) and len(full) == len(feeds) and not campaign_issues
     accounts_ready = all(row["ready"] for row in platforms)
@@ -68,7 +71,7 @@ def automation_status(store, snapshot):
             "label": "Gjetja, editimi dhe kontrolli",
             "detail": "PC-të dhe disku janë gati"
             if processing_ready
-            else "Kontrollo PC-të, pauzën dhe hapësirën në disk",
+            else "Kontrollo PC-të, RAM-in, pauzën dhe hapësirën në disk",
             "view": "dashboard",
         },
         {

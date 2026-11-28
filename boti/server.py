@@ -270,6 +270,15 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
             "paused": usage.free < store.settings().min_free_gb * 1024**3,
         }
         result["server_time"] = time.time()
+        from boti.resources import memory_blocked, memory_sample
+
+        sample = memory_sample()
+        result["memory"] = {
+            **sample,
+            "paused": memory_blocked(
+                sample, store.settings().memory_min_available_gb, store.settings().memory_max_percent
+            ),
+        }
         result["version"] = __version__
         capable = {
             cap

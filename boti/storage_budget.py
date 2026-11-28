@@ -14,18 +14,34 @@ def source_bytes(info):
     return 0
 
 
+def downloaded_source_bytes(directory):
+    size = 0
+    for path in directory.glob("source.*"):
+        try:
+            if (
+                "-Frag" not in path.name
+                and ".temp." not in path.name
+                and path.suffix in {".mp4", ".webm", ".mkv", ".part"}
+                and path.is_file()
+            ):
+                size = max(size, path.stat().st_size)
+        except OSError:
+            pass
+    return size
+
+
+def postprocess_reserve(metadata, directory):
+    # A durable checkpoint is written only after yt-dlp's remux/fixup completed.
+    if (directory / "download.json").is_file():
+        return 0
+    return max(metadata.get("download_estimated_bytes", 0), downloaded_source_bytes(directory))
+
+
 def ingest_reserve(metadata, directory):
     estimate = metadata.get("download_estimated_bytes", 0)
-    downloaded = 0
-    if estimate:
-        for path in directory.glob("source.*"):
-            try:
-                if (
-                    path.is_file()
-                    and "-Frag" not in path.name
-                    and path.suffix in {".mp4", ".webm", ".mkv", ".part"}
-                ):
-                    downloaded = max(downloaded, path.stat().st_size)
-            except OSError:
-                pass  # A completed download can be renamed while the live snapshot is being read.
-    return metadata.get("reserve_bytes", 0) + max(0, estimate - downloaded)
+    downloaded = downloaded_source_bytes(directory)
+    return (
+        metadata.get("reserve_bytes", 0)
+        + max(0, estimate - downloaded)
+        + postprocess_reserve(metadata, directory)
+    )

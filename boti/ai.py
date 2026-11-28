@@ -68,9 +68,9 @@ class LocalAI:
                 "model": self.model,
                 "stream": False,
                 "think": False,
-                "keep_alive": "2m",
+                "keep_alive": "30s",
                 "format": schema,
-                "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 3500},
+                "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 3500, "num_batch": 128},
                 "messages": [
                     {"role": "system", "content": system},
                     {

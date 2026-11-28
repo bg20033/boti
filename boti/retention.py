@@ -38,25 +38,38 @@ def due(job, settings, now, pressure, campaign):
 def cleanup_sources(store, job_id=None):
     settings, now = store.settings(), time.time()
     budget = shutil.disk_usage(store.config.root).free - settings.min_free_gb * 1024**3
+    critical_disk = budget < 0
     pressure = settings.source_cache_pressure_minutes > 0 and any(
         ingest_reserve(json.loads(j["metadata"]), store.config.root / "media" / j["id"]) > budget
         for j in store.all("SELECT id,metadata FROM jobs WHERE status='queued'")
     )
     result = {"jobs_cleaned": 0, "files_removed": 0, "bytes_removed": 0, "retry_jobs": 0}
-    query = "SELECT id FROM jobs WHERE status='complete'" + (" AND id=?" if job_id else "")
+    query = "SELECT id FROM jobs WHERE status IN ('complete','failed')" + (" AND id=?" if job_id else "")
     for row in store.all(query, (job_id,) if job_id else ()):
         try:
             # Re-editing, new task assignments, and deletion serialize on the same lock.
             with store.connect(immediate=True) as db:
                 job = db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
-                if not job or job["status"] != "complete":
+                if not job or job["status"] not in {"complete", "failed"}:
                     continue
                 settings = Settings.model_validate_json(
                     db.execute("SELECT value FROM settings WHERE key='config'").fetchone()[0]
                 )
                 metadata = json.loads(job["metadata"])
                 campaign = db.execute("SELECT 1 FROM job_campaigns WHERE job_id=?", (row["id"],)).fetchone()
-                if metadata.get("originals_cleaned") or not due(job, settings, now, pressure, campaign):
+                failed_ingest = (
+                    job["status"] == "failed"
+                    and job["stage"] == "download"
+                    and settings.failed_source_retention_hours > 0
+                    and (
+                        critical_disk or job["updated"] < now - settings.failed_source_retention_hours * 3600
+                    )
+                    and not db.execute("SELECT 1 FROM clips WHERE job_id=?", (row["id"],)).fetchone()
+                )
+                if metadata.get("originals_cleaned") or not (
+                    failed_ingest
+                    or (job["status"] == "complete" and due(job, settings, now, pressure, campaign))
+                ):
                     continue
                 if db.execute(
                     """SELECT 1 FROM tasks t WHERE t.status IN ('queued','running') AND

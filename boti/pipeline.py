@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import shutil
 import time
 from pathlib import Path
@@ -11,6 +12,7 @@ from boti.db import Store, encode, uid
 from boti.editing import boundary_evidence, refine_boundaries
 from boti.media import audio_slice, cut_segment, duration, extract_audio, make_proxy
 from boti.models import within
+from boti.resources import MemoryGate
 from boti.rules import (
     analysis_limits,
     banned_hits,
@@ -23,7 +25,7 @@ from boti.rules import (
     spoken_text,
 )
 from boti.sources import ADAPTERS, file_identity, inbox_file, validate_info
-from boti.storage_budget import ingest_reserve, source_bytes
+from boti.storage_budget import ingest_reserve, postprocess_reserve, source_bytes
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ class Pipeline:
         self._proxies_left = 2
         self._renders_left = 4
         self._last_pressure_cleanup = 0
+        self._memory_gate = MemoryGate()
         # A previous coordinator process may have stopped between durable stages.
         store.execute("UPDATE jobs SET status='queued' WHERE status='downloading'")
 
@@ -49,7 +52,7 @@ class Pipeline:
 
     def ingest_next(self):
         settings = self.store.settings()
-        if settings.paused:
+        if settings.paused or self.memory_held():
             return
         active = self.store.one("SELECT count(*) n FROM jobs WHERE status IN ('processing','downloading')")[
             "n"
@@ -93,12 +96,21 @@ class Pipeline:
         linked = self.store.one("SELECT rules_snapshot FROM job_campaigns WHERE job_id=?", (job_id,))
         return json.loads(linked["rules_snapshot"]) if linked else {}
 
+    def memory_held(self):
+        settings = self.store.settings()
+        return self._memory_gate.check(
+            min_gb=settings.memory_min_available_gb, max_percent=settings.memory_max_percent
+        )["memory_paused"]
+
     def fail_job(self, job_id, message):
         self.store.execute(
             "UPDATE jobs SET status='failed',error=?,updated=? WHERE id=?",
             (message[:2000], time.time(), job_id),
         )
         self.store.event(message, "error", job_id)
+        from boti.retention import cleanup_sources
+
+        cleanup_sources(self.store, job_id)
 
     def ingest(self, job: dict, source: Path | None = None, metadata: dict | None = None):
         from yt_dlp import YoutubeDL
@@ -109,7 +121,7 @@ class Pipeline:
         directory = self.store.config.root / "media" / job["id"]
         directory.mkdir(parents=True, exist_ok=True)
         self.store.execute(
-            "UPDATE jobs SET status='downloading',stage='download',started=coalesce(started,?),updated=? WHERE id=?",
+            "UPDATE jobs SET status='downloading',stage='download',started=coalesce(started,?),updated=?,metadata=json_remove(metadata,'$.originals_cleaned','$.originals_cleaned_at') WHERE id=?",
             (time.time(), time.time(), job["id"]),
         )
         checkpoint = directory / "download.json"
@@ -118,6 +130,8 @@ class Pipeline:
             existing_source = self.store.config.path(saved["source"])
             if existing_source.exists():
                 source, metadata = existing_source, saved["metadata"]
+            else:
+                checkpoint.unlink()  # Do not trust a checkpoint whose expired source is gone.
         if source is None and job.get("run_mode") == "trial":
             from boti.trials import prepare_sample
 
@@ -133,17 +147,45 @@ class Pipeline:
             pause_reason = None
             checked_at = 0
             reserve_bytes = 0
+            estimate = 0
 
             def progress(event):
-                nonlocal pause_reason, checked_at
+                nonlocal pause_reason, checked_at, estimate
                 if time.monotonic() - checked_at < 1:
                     return
                 checked_at = time.monotonic()
                 from boti.operations import record_download
 
                 record_download(self.store, job["id"], event)
-                if not self.has_space(reserve_bytes):
+                reported = [event.get(k) for k in ("total_bytes", "total_bytes_estimate", "downloaded_bytes")]
+                measured = [n for n in reported if type(n) in (int, float) and math.isfinite(n) and n > 0]
+                estimate = max(estimate, *measured) if measured else estimate
+                self.store.execute(
+                    "UPDATE jobs SET metadata=json_set(metadata,'$.download_estimated_bytes',?) WHERE id=?",
+                    (int(estimate), job["id"]),
+                )
+                needed = reserve_bytes + postprocess_reserve(
+                    {"download_estimated_bytes": estimate}, directory
+                )
+                memory_held = self.memory_held()
+                if not self.has_space(needed) or memory_held:
                     pause_reason = "Shkarkimi pret hapësirë në disk; pjesa e shkarkuar ruhet"
+                    if memory_held:
+                        pause_reason = "RAM-i i main-it është i ngarkuar; shkarkimi i ruajtur pret memorien"
+                    raise DownloadPaused(pause_reason)
+
+            def before_postprocess(event):
+                nonlocal pause_reason
+                if event.get("status") != "started" or event.get("postprocessor") in {
+                    "MoveFiles",
+                    "MoveFilesAfterDownload",
+                }:
+                    return
+                needed = reserve_bytes + postprocess_reserve(
+                    {"download_estimated_bytes": estimate}, directory
+                )
+                if not self.has_space(needed) or self.memory_held():
+                    pause_reason = "Konvertimi pret hapësirë/RAM për kopjen e përkohshme; burimi u ruajt"
                     raise DownloadPaused(pause_reason)
 
             adapter = ADAPTERS[job.get("provider", "twitch")]
@@ -163,6 +205,7 @@ class Pipeline:
                 "concurrent_fragment_downloads": settings.download_fragments,
                 "restrictfilenames": True,
                 "progress_hooks": [progress],
+                "postprocessor_hooks": [before_postprocess],
                 "match_filter": lambda info, **_: (
                     "Vetëm VOD-e të përfunduara" if info.get("is_live") else None
                 ),
@@ -377,7 +420,12 @@ class Pipeline:
                 continue
             prepared = self.store.one("""SELECT count(*) n FROM tasks t JOIN jobs j ON j.id=t.job_id
                 WHERE t.kind='analyze' AND t.status IN ('queued','running') AND j.status='processing'""")["n"]
-            if self._proxies_left <= 0 or prepared >= settings.max_prepared_tasks or not self.has_space():
+            if (
+                self._proxies_left <= 0
+                or prepared >= settings.max_prepared_tasks
+                or not self.has_space()
+                or self.memory_held()
+            ):
                 break
             proxy = directory / f"proxy-{payload['index']}.mp4"
             if not proxy.exists():
@@ -547,6 +595,8 @@ class Pipeline:
             db.execute("UPDATE jobs SET stage='render',updated=? WHERE id=?", (time.time(), job["id"]))
 
     def prepare_renders(self, job, source):
+        if self.memory_held():
+            return
         settings = self.store.settings()
         source_meta = json.loads(job["metadata"])
         profile = self.store.one(

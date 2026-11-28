@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from boti.config import Config, Settings, private_write
+from boti.resources import ai_memory_blocked, memory_blocked
 from boti.routing import eligible_capabilities
 
 
@@ -409,6 +410,8 @@ class Store:
                 now,
                 quality_worker_id=settings.quality_worker_id,
                 quality_parallel_workers=settings.quality_parallel_workers,
+                memory_min_available_gb=settings.memory_min_available_gb,
+                memory_max_percent=settings.memory_max_percent,
             )[worker_id]
             modern = eligible_capabilities(
                 workers,
@@ -417,6 +420,8 @@ class Store:
                 render_revision=1,
                 quality_worker_id=settings.quality_worker_id,
                 quality_parallel_workers=settings.quality_parallel_workers,
+                memory_min_available_gb=settings.memory_min_available_gb,
+                memory_max_percent=settings.memory_max_percent,
             )[worker_id]
             titled = eligible_capabilities(
                 workers,
@@ -425,6 +430,8 @@ class Store:
                 render_revision=2,
                 quality_worker_id=settings.quality_worker_id,
                 quality_parallel_workers=settings.quality_parallel_workers,
+                memory_min_available_gb=settings.memory_min_available_gb,
+                memory_max_percent=settings.memory_max_percent,
             )[worker_id]
             polished = eligible_capabilities(
                 workers,
@@ -433,6 +440,8 @@ class Store:
                 render_revision=3,
                 quality_worker_id=settings.quality_worker_id,
                 quality_parallel_workers=settings.quality_parallel_workers,
+                memory_min_available_gb=settings.memory_min_available_gb,
+                memory_max_percent=settings.memory_max_percent,
             )[worker_id]
             capabilities = sorted(legacy | modern | titled | polished)
             if not capabilities:
@@ -554,11 +563,17 @@ class Store:
             render_revision=settings.editing.required_revision,
             quality_worker_id=settings.quality_worker_id,
             quality_parallel_workers=settings.quality_parallel_workers,
+            memory_min_available_gb=settings.memory_min_available_gb,
+            memory_max_percent=settings.memory_max_percent,
         )
         for worker in workers:
             worker["capabilities"] = json.loads(worker["capabilities"])
             worker["assigned_capabilities"] = sorted(eligible[worker["id"]])
             worker["hardware"] = json.loads(worker["hardware"])
+            worker["memory_hold"] = memory_blocked(
+                worker["hardware"], settings.memory_min_available_gb, settings.memory_max_percent
+            )
+            worker["ai_memory_hold"] = ai_memory_blocked(worker["hardware"])
             worker["task"] = self.one(
                 "SELECT id,kind,job_id,started FROM tasks WHERE worker_id=? AND status='running'",
                 (worker["id"],),
@@ -614,6 +629,8 @@ class Store:
             render_revision=self.settings().editing.required_revision,
             quality_worker_id=self.settings().quality_worker_id,
             quality_parallel_workers=self.settings().quality_parallel_workers,
+            memory_min_available_gb=self.settings().memory_min_available_gb,
+            memory_max_percent=self.settings().memory_max_percent,
         )
         result = []
         for kind in ("transcribe", "analyze", "render", "quality", "repair"):

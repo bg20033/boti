@@ -6,6 +6,8 @@ Main + katër agjentë për të kthyer video të gjata (Kick, Twitch, YouTube os
 
 ## Çfarë është ndërtuar
 
+Versioni **0.18** menaxhon rezervën për konvertimin e videos, pastron shkarkimet e dështuara pa klipe dhe shtyn punët e reja kur RAM-i është i ngarkuar. Analiza mund të kalojë te workerat me RAM të lirë; pamjet paraprake lirohen kur dalin nga pamja. [RAM-i, disku dhe përditësimi](docs/release-0.18.md).
+
 Versioni **0.17** shton fshirjen automatike të videos burimore dhe skedarëve të përkohshëm sapo përfundon përpunimi. Klipet, versionet dhe arkivat e workerave ruhen. Opsioni gjendet te Konfigurimi. [Ruajtja dhe fshirja e burimeve](docs/release-0.17.md).
 
 Versioni **0.16** shton stilin **Pro të lehtë**: vignette e butë, sfond i turbullt pak më i errët dhe titull me kontur deri tri rreshta. Për sasi më të lartë, kontrolli i cilësisë mund të ndahet mes dy ose më shumë workerave modernë, ndërsa main-i mban analizën; renderimi heq kuadrot mbi 30 FPS para efekteve. Pragu i cilësisë ruhet. [Përditësimi dhe opsionet 0.16](docs/release-0.16.md). [Pastrimi, disku dhe llogaria ditore 0.15](docs/release-0.15.md).

@@ -5,21 +5,27 @@ let recentClips = [], recentChecked = 0, recentLoading = false, showOffline = fa
 const viewNames = {dashboard:"Përmbledhja", clips:"Biblioteka", campaigns:"Fushatat", accounts:"Llogaritë", settings:"Konfigurimi"};
 const previewObserver = new IntersectionObserver(entries => {
   entries.forEach(entry => {
-    if (entry.isIntersecting && !entry.target.getAttribute("src")) {
+    if (entry.isIntersecting && !document.hidden && !entry.target.getAttribute("src")) {
       entry.target.src = entry.target.dataset.previewSrc;
       entry.target.preload = "metadata";
-      previewObserver.unobserve(entry.target);
+    } else if (!entry.isIntersecting && entry.target.paused) {
+      releasePreview(entry.target);
     }
   });
 }, {rootMargin:"120px"});
 
+function releasePreview(video) {
+  video.pause();
+  if (video.getAttribute("src")) { video.removeAttribute("src"); video.load(); }
+}
+function releasePreviews(root) { root.querySelectorAll("video").forEach(releasePreview); }
+
 function hydratePreviews() {
   previewObserver.disconnect();
   document.querySelectorAll("video[data-preview-src]").forEach(video => {
-    if (video.closest(".view")?.hidden || (video.closest("dialog") && !video.closest("dialog").open)) {
-      video.pause();
-      if (video.getAttribute("src")) { video.removeAttribute("src"); video.load(); }
-    } else if (!video.getAttribute("src")) previewObserver.observe(video);
+    if (document.hidden || video.closest(".view")?.hidden || (video.closest("dialog") && !video.closest("dialog").open)) {
+      releasePreview(video);
+    } else previewObserver.observe(video);
   });
 }
 
@@ -95,6 +101,7 @@ async function loadLibrary(quiet = false) {
     librarySignature = signature;
     clips = result.clips;
     const expanded = new Set([...$("clip-grid").querySelectorAll("details[open]")].map(detail => detail.closest("[data-clip-id]").dataset.clipId + ":" + detail.className));
+    releasePreviews($("clip-grid"));
     $("clip-grid").innerHTML = clips.length ? clips.map(clip => clipCard(clip)).join("") : `<div class="empty library-empty"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><strong>${$("clip-search").value.trim() ? "Nuk u gjet asnjë klip." : "Ende asnjë klip në këtë filtër."}</strong><p>${clipFilter === "ready" ? "Klipet shfaqen këtu pasi kalojnë kontrollin. Te “Të gjitha” i sheh edhe provat." : "Provo një filtër tjetër ose prit përpunimin e videos së radhës."}</p></div>`;
     $("clip-grid").querySelectorAll("details").forEach(detail => { detail.open = expanded.has(detail.closest("[data-clip-id]").dataset.clipId + ":" + detail.className); });
     hydratePreviews();
@@ -111,6 +118,7 @@ async function loadRecent() {
     if (signature === recentSignature || [...$("recent-clips").querySelectorAll("video")].some(video => !video.paused)) return;
     recentSignature = signature;
     recentClips = result.clips;
+    releasePreviews($("recent-clips"));
     $("recent-clips").innerHTML = recentClips.length ? recentClips.map(clip => clipCard(clip, true)).join("") : '<div class="empty"><strong>Momenti i parë po vjen.</strong>Kur workerat e përgatisin klipin, mund ta shikosh këtu.</div>';
     hydratePreviews();
   } catch (error) { $("recent-clips").innerHTML = '<div class="empty">Klipet nuk u ngarkuan. <button class="text-button" id="retry-recent">Provo përsëri</button></div>'; }
@@ -136,13 +144,15 @@ function renderWorkers(s) {
     const unit=(s.operations?.tasks||[]).find(t=>t.id===worker.task?.id);
     const done=(s.operations?.completed_by_worker||[]).filter(t=>t.worker_id===worker.id).reduce((n,t)=>n+t.completed,0);
     const currentJob=unit||ingest;
+    const memoryNote=worker.memory_hold?"Pret RAM të lirë; PC-të e tjera mund të vazhdojnë.":worker.ai_memory_hold?"AI pret RAM të mjaftueshëm për modelin.":"";
     const phase=worker.task?status(worker.task.kind):({download:"Shkarkim",audio:"Nxjerrje audioje",segments:"Përgatitje segmentesh"}[ingest?.metadata?.ingest_progress?.phase]||"Përgatitje e VOD-it");
     return `<article class="worker-card ${primary ? "primary-worker" : ""} ${active ? busy ? "busy" : "online" : "offline"}" ${!active && !showOffline ? "hidden" : ""}>
-      <div class="worker-top"><div class="worker-identity"><span class="worker-avatar">${esc(label)}</span><div><strong>${esc(primary ? "PC-ja kryesore" : worker.name)}</strong><small>${primary ? "Gjetja e momenteve" : "Përpunimi i videove"}</small></div></div><span class="badge ${worker.paused ? "warn" : active ? "good" : ""}">${worker.paused ? "Pezulluar" : active ? busy ? "Në punë" : "Gati" : "Offline"}</span></div>
+      <div class="worker-top"><div class="worker-identity"><span class="worker-avatar">${esc(label)}</span><div><strong>${esc(primary ? "PC-ja kryesore" : worker.name)}</strong><small>${primary ? "Gjetja e momenteve" : "Përpunimi i videove"}</small></div></div><span class="badge ${worker.paused || worker.memory_hold ? "warn" : active ? "good" : ""}">${worker.paused ? "Pezulluar" : active ? busy ? "Në punë" : worker.memory_hold ? "Pret RAM" : "Gati" : "Offline"}</span></div>
       <div class="worker-task">${busy ? `<span class="task-pulse"></span><b>${esc(phase)}</b><button class="text-button" data-job="${esc(worker.task?.job_id||ingest.id)}">Hap punën ↗</button>` : active ? '<span class="idle-dot"></span><span>Pret detyrën e radhës</span>' : '<span>Nuk është lidhur</span>'}</div>
       ${currentJob?`<p class="worker-current-source">${esc(currentJob.title||"VOD në përgatitje")}${unit?`<br><small>${elapsed(unit.elapsed_seconds)} në këtë detyrë${unit.offset!==null?" · segmenti nis në "+elapsed(unit.offset):""}</small>`:""}</p>`:""}
       <div class="resource-row"><span>CPU <b>${active ? Math.round(cpu) + "%" : "—"}</b></span><div class="resource-track"><i style="width:${active ? cpu : 0}%"></i></div><span>RAM <b>${active ? Math.round(ram) + "%" : "—"}</b></span></div>
       <div class="worker-detail-grid"><span>Disk i lirë <b>${active&&h.free_gb!==undefined?esc(h.free_gb)+" GB":"—"}</b></span><span>Detyra /24h <b>${done}</b></span><span>Versioni <b>${esc(h.boti_version||"—")}</b></span><span>Lidhja <b>${esc(ago(worker.last_seen))}</b></span></div>
+      ${active&&memoryNote?`<p class="muted">${esc(memoryNote)}</p>`:""}
       <div class="worker-tools">${(worker.assigned_capabilities || []).map(status).map(esc).join(" · ") || "Pa role aktive"}</div><div class="worker-foot"><span>${h.ram_gb ? esc(h.ram_gb) + " GB RAM" : "Pa të dhëna"}</span><button class="text-button" data-worker-pause="${esc(worker.id)}" data-paused="${worker.paused ? "1" : "0"}">${worker.paused ? "Vazhdo" : "Pezullo"}</button></div>
     </article>`;
   }).join("");
@@ -165,7 +175,7 @@ function renderOverview(s) {
   $("stats").innerHTML = [[total,"Momente të gjetura","Të gjitha në bibliotekë"],[ready,"Klipe gati","Kaluan kontrollin e cilësisë"],[review,"Në kontroll","Kontrolli ose korrigjimi aktiv"],[pending,"Video në punë","Radha mbushet automatikisht"]].map(([number,label,note]) => `<div class="stat"><span>${label}</span><strong>${number.toLocaleString("de-DE")}</strong><small>${note}</small></div>`).join("");
   renderWorkers(s); renderJobs(s);
   const feeds = (s.feeds || []).filter(feed => feed.data.enabled);
-  const paused = s.settings.paused || s.disk.paused;
+  const paused = s.settings.paused || s.disk.paused || s.memory?.paused;
   $("automation-state").textContent = paused ? "Në pritje" : feeds.length ? "Aktiv" : "Pa kanale";
   $("automation-state").className = "badge " + (paused ? "warn" : "good");
   const durations = [...new Set(feeds.map(feed => feed.data.trial ? `${feed.data.trial.duration_seconds / 60} min / video` : "VOD i plotë"))];
@@ -230,6 +240,8 @@ $("job-filter").onchange = () => { if (snapshot) renderJobs(snapshot); };
 $("open-ingest").onclick = () => { $("ingest-panel").open = true; $("ingest-panel").scrollIntoView({behavior:"smooth", block:"center"}); $("vod-url").focus({preventScroll:true}); };
 let searchTimer;
 $("clip-search").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { clipOffset = 0; loadClips(); }, 250); };
-$("dialog").addEventListener("close", hydratePreviews);
-document.addEventListener("play", event => { if (event.target.tagName === "VIDEO") document.querySelectorAll("video").forEach(video => { if (video !== event.target) video.pause(); }); }, true);
+$("dialog").addEventListener("close", () => { releasePreviews($("dialog")); hydratePreviews(); });
+document.addEventListener("visibilitychange", hydratePreviews);
+window.addEventListener("pagehide", () => releasePreviews(document));
+document.addEventListener("play", event => { if (event.target.tagName === "VIDEO") document.querySelectorAll("video").forEach(video => { if (video !== event.target) releasePreview(video); }); }, true);
 window.addEventListener("hashchange", () => { if (!$("studio").hidden) showView(location.hash.slice(1), false); });

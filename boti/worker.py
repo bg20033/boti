@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from boti import __version__
 from boti.ai import LocalAI, transcribe
 from boti.media import available_encoder, dependencies, render, sha256
+from boti.resources import MemoryGate
 from boti.styles import RENDER_REVISION
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ class WorkerConfig(BaseModel):
     whisper_model: str = "medium"
     encoder: str = Field(default="auto", pattern="^(auto|cpu)$")
     verify_tls: bool | str = True
+    memory_min_available_gb: float = Field(default=2, ge=0.25, le=128)
+    memory_max_percent: float = Field(default=90, ge=50, le=99)
 
     @field_validator("coordinator_url", "ollama_url")
     @classmethod
@@ -126,6 +129,9 @@ class Worker:
             else self.cache.parent / "archive" / config.id
         )
         self.hardware = inspect_hardware(config)
+        self.memory_gate = MemoryGate()
+        self.ai_used = False
+        self.ai_resident_gb = 0
         self.active: dict | None = None
         self.lost_lease = False
         self.stopped = asyncio.Event()
@@ -138,12 +144,29 @@ class Worker:
 
     async def heartbeat(self):
         while not self.stopped.is_set():
+            try:
+                async with httpx.AsyncClient(timeout=2) as model_client:
+                    response = await model_client.get(self.config.ollama_url + "/api/ps")
+                    response.raise_for_status()
+                    self.ai_resident_gb = (
+                        sum(
+                            m.get("size", 0)
+                            for m in response.json().get("models", [])
+                            if m.get("name") == self.config.model
+                        )
+                        / 1024**3
+                    )
+            except (httpx.HTTPError, ValueError, TypeError):
+                self.ai_resident_gb = 0
             body = {
                 "capabilities": self.hardware["capabilities"],
                 "hardware": {
                     **self.hardware,
+                    **self.memory_gate.check(
+                        min_gb=self.config.memory_min_available_gb, max_percent=self.config.memory_max_percent
+                    ),
+                    "ai_resident_gb": self.ai_resident_gb,
                     "cpu_percent": psutil.cpu_percent(),
-                    "ram_percent": psutil.virtual_memory().percent,
                     "free_gb": round(shutil.disk_usage(self.cache).free / 1024**3, 1),
                     "archive_folder": str(self.archive_dir),
                     "archive_protocol": 1,
@@ -243,6 +266,10 @@ class Worker:
         directory = self.cache / task["id"] / task["lease_token"][:12]
         directory.mkdir(parents=True, exist_ok=True)
         try:
+            if task["kind"] not in {"analyze", "quality"}:
+                await self.release_idle_ai()
+            else:
+                self.ai_used = True
             paths = await self.download_assets(task, directory)
             result = await asyncio.to_thread(self.process, task, paths, directory)
             if self.lost_lease:
@@ -296,6 +323,23 @@ class Worker:
             self.active = None
             shutil.rmtree(directory, ignore_errors=True)
 
+    async def release_idle_ai(self):
+        if not self.ai_used:
+            return
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                running = await client.get(self.config.ollama_url + "/api/ps")
+                running.raise_for_status()
+                if any(m.get("name") == self.config.model for m in running.json().get("models", [])):
+                    response = await client.post(
+                        self.config.ollama_url + "/api/generate",
+                        json={"model": self.config.model, "keep_alive": 0},
+                    )
+                    response.raise_for_status()
+            self.ai_used = False
+        except httpx.HTTPError:
+            pass  # Auto-expiry still applies; never interrupt a model used by an active task.
+
     async def run(self):
         heartbeat = asyncio.create_task(self.heartbeat())
         from boti.archive import service
@@ -316,6 +360,12 @@ class Worker:
                     from boti.purge import service_one
 
                     if await service_one(self):
+                        continue
+                    if self.memory_gate.check(
+                        min_gb=self.config.memory_min_available_gb, max_percent=self.config.memory_max_percent
+                    )["memory_paused"]:
+                        await self.release_idle_ai()
+                        await asyncio.sleep(5)
                         continue
                     response = await self.client.post("/api/worker/claim")
                     response.raise_for_status()

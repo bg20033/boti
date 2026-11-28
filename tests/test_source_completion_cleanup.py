@@ -92,3 +92,38 @@ def test_locked_file_is_retried_before_marking_source_cleaned(store, monkeypatch
     monkeypatch.setattr(path_type, "unlink", unlink)
     assert cleanup_sources(store, job)["jobs_cleaned"] == 1
     assert all(not path.exists() for path in raw) and final.is_file()
+
+
+@pytest.mark.parametrize(
+    "age,stage,has_clip,removed",
+    [
+        (7, "download", False, True),
+        (1, "download", False, False),
+        (7, "analyze", False, False),
+        (7, "download", True, False),
+    ],
+)
+def test_failed_download_cache_expires_without_touching_jobs_with_clips(store, age, stage, has_clip, removed):
+    job, clip, raw, final = completed_source(store)
+    if not has_clip:
+        store.execute("DELETE FROM clips WHERE id=?", (clip,))
+    store.execute(
+        "UPDATE jobs SET status='failed',stage=?,updated=? WHERE id=?", (stage, time.time() - age * 3600, job)
+    )
+    cleanup_sources(store, job)
+    assert raw[0].exists() is not removed
+    assert final.exists() is (has_clip or not removed)
+
+
+def test_failed_ingest_cache_is_reclaimed_immediately_when_disk_is_critical(store, monkeypatch):
+    from types import SimpleNamespace
+
+    job, clip, raw, final = completed_source(store)
+    store.execute("DELETE FROM clips WHERE id=?", (clip,))
+    store.execute("UPDATE jobs SET status='failed',stage='download',updated=? WHERE id=?", (time.time(), job))
+    settings = store.settings()
+    settings.min_free_gb = 5
+    store.save_settings(settings)
+    monkeypatch.setattr("boti.retention.shutil.disk_usage", lambda path: SimpleNamespace(free=1024**3))
+    assert cleanup_sources(store, job)["jobs_cleaned"] == 1
+    assert all(not p.exists() for p in raw)

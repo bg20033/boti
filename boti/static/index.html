@@ -88,6 +88,9 @@
           <label>PC-ja kryesore për gjetjen e momenteve<select id="setting-analysis-worker"><option value="">Ndaje analizën mes PC-ve</option></select></label>
           <label>PC-ja për kontrollin e cilësisë<select id="setting-quality-worker"><option value="">Me analizën në main</option></select></label>
           <label>PC paralel për cilësinë<input id="setting-quality-parallel" type="number" min="1" max="4" value="1" required></label>
+          <label>RAM i lirë minimal / GB<input id="setting-memory-free" type="number" min="0.25" max="128" step="0.25" value="2" required></label>
+          <label>Ndalo punë të reja kur RAM arrin / %<input id="setting-memory-percent" type="number" min="50" max="99" value="90" required></label>
+          <p class="muted">Punët aktive përfundojnë. PC-ja pret memorie për punë të reja dhe analiza mund të kalojë te workerat. Rinisja kërkon pak rezervë shtesë që ngarkesa të mos luhatet.</p>
           <label class="checkbox-row"><input id="setting-delete-source" type="checkbox"> Fshij videon burimore sapo të përfundojnë klipet</label>
           <p class="muted">Liron origjinalin, audion dhe segmentet e përkohshme pas përfundimit të punës. Klipet dhe versionet e tyre ruhen. Për rieditim nga origjinali duhet ta shtosh/shkarkosh videon sërish.</p>
           <p class="muted">Me një PC cilësie të zgjedhur, ky kufi lejon edhe workerat e tjerë të përditësuar të kontrollojnë klipe të ndryshme paralelisht. Main-i mbetet për analizë dhe mbulon cilësinë kur workerat mungojnë.</p>

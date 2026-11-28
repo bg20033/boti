@@ -8,6 +8,15 @@ from boti.db import Store
 from boti.server import create_app
 
 
+@pytest.fixture(autouse=True)
+def stable_host_memory(monkeypatch):
+    # Admission tests use explicit low-memory samples. Other tests must not depend
+    # on browser/AI processes running on the developer's computer.
+    monkeypatch.setattr(
+        "boti.resources.memory_sample", lambda: {"ram_percent": 40, "available_ram_gb": 8, "ram_gb": 16}
+    )
+
+
 @pytest.fixture
 def store(tmp_path):
     value = Store(Config(tmp_path / "data"))

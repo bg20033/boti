@@ -91,6 +91,10 @@ def operations(store, snapshot):
         bottlenecks.append("Puna është pezulluar nga konfigurimi.")
     if snapshot["disk"]["paused"]:
         bottlenecks.append("Disku është nën prag; shkarkimet presin hapësirë.")
+    if snapshot.get("memory", {}).get("paused"):
+        bottlenecks.append(
+            "RAM-i i main-it është i ngarkuar. Punët e reja të rënda presin; analiza kalon te PC-të e gatshme."
+        )
     downloads = [j for j in snapshot["jobs"] if j["status"] == "downloading"]
     if downloads and not any(t["status"] == "running" for t in tasks):
         bottlenecks.append(

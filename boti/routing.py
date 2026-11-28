@@ -3,12 +3,21 @@
 import json
 import time
 
+from boti.resources import ai_memory_blocked, memory_blocked
+
 EDITORIAL = frozenset({"analyze", "quality"})
 EXECUTION = frozenset({"transcribe", "render", "repair"})
 
 
 def eligible_capabilities(
-    workers, primary_id=None, now=None, render_revision=0, quality_worker_id=None, quality_parallel_workers=1
+    workers,
+    primary_id=None,
+    now=None,
+    render_revision=0,
+    quality_worker_id=None,
+    quality_parallel_workers=1,
+    memory_min_available_gb=2,
+    memory_max_percent=90,
 ):
     now = time.time() if now is None else now
     available = {}
@@ -24,6 +33,10 @@ def eligible_capabilities(
         if isinstance(hardware, str):
             hardware = json.loads(hardware)
         hardware_by_id[worker["id"]] = hardware
+        if memory_blocked(hardware, memory_min_available_gb, memory_max_percent):
+            available[worker["id"]].difference_update(EDITORIAL | EXECUTION)
+        elif ai_memory_blocked(hardware):
+            available[worker["id"]].difference_update(EDITORIAL)
         if render_revision:
             hardware = worker["hardware"]
             if isinstance(hardware, str):

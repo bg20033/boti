@@ -22,6 +22,8 @@ def private_write(path: Path, content: str | bytes) -> None:
 
 class Settings(BaseModel):
     min_free_gb: float = Field(default=20, ge=0)
+    memory_min_available_gb: float = Field(default=2, ge=0.25, le=128)
+    memory_max_percent: float = Field(default=90, ge=50, le=99)
     chunk_seconds: int = Field(default=300, ge=120, le=600)
     overlap_seconds: int = Field(default=60, ge=60, le=90)
     score_threshold: float = Field(default=75, ge=0, le=100)
@@ -34,6 +36,7 @@ class Settings(BaseModel):
     instagram_api_version: str = "v24.0"
     original_retention_days: int = Field(default=7, ge=1)
     delete_source_after_complete: bool = False
+    failed_source_retention_hours: int = Field(default=6, ge=0, le=168)
     trial_source_retention_hours: int = Field(default=24, ge=1, le=168)
     source_cache_pressure_minutes: int = Field(default=60, ge=0, le=10080)
     output_retention_days: int = Field(default=30, ge=1)
