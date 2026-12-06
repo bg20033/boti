@@ -315,6 +315,40 @@ def diagnose(store, now=None):
                     ],
                 )
             )
+    for worker in online:
+        hardware = json.loads(worker["hardware"] or "{}")
+        gpu = hardware.get("gpu") or {}
+        if not gpu.get("name"):
+            continue
+        problems, fixes = [], []
+        if hardware.get("whisper_device") == "cpu":
+            problems.append(
+                f"Whisper punon në CPU edhe pse ka {gpu['name']}"
+                + (f": {hardware['gpu_error']}" if hardware.get("gpu_error") else ".")
+            )
+            fixes.append(
+                f"Në {worker['id']}: git pull, uv sync --locked --extra worker dhe rinis worker-in; "
+                "kjo instalon bibliotekat CUDA që i duhen Whisper-it. Nëse prapë s'ecën, përditëso "
+                "drajverin NVIDIA (nvidia-smi duhet të punojë)."
+            )
+        share = hardware.get("ai_gpu_percent")
+        if type(share) in (int, float) and share < 90:
+            problems.append(f"Modeli AI është vetëm {share:.0f}% në GPU; pjesa tjetër ecën ngadalë në CPU.")
+            fixes.append(
+                f"Në {worker['id']} ekzekuto 'ollama ps' dhe 'nvidia-smi'. Mbyll programet që zënë "
+                "memorien e kartës, ose rinis Ollama-n (systemctl restart ollama) që ta rilexojë GPU-në."
+            )
+        if problems:
+            findings.append(
+                finding(
+                    f"gpu_unused_{worker['id']}",
+                    "high",
+                    "compute",
+                    f"{worker['id']} nuk e shfrytëzon GPU-në",
+                    problems,
+                    fixes,
+                )
+            )
     stale = [w["id"] for w in workers if (w["last_seen"] or 0) < now - 3600]
     if stale:
         never = [w["id"] for w in workers if not w["last_seen"] or w["last_seen"] < 86400 * 365]

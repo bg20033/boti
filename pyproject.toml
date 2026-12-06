@@ -15,7 +15,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-worker = ["faster-whisper>=1.1,<2", "av>=11,<19", "opencv-python-headless>=4.10,<5"]
+worker = [
+  "faster-whisper>=1.1,<2", "av>=11,<19", "opencv-python-headless>=4.10,<5",
+  # Lets Whisper use an NVIDIA GPU on Linux workers; without a card they are simply unused.
+  "nvidia-cublas-cu12>=12,<13; sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "nvidia-cudnn-cu12>=9,<10; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
 
 [project.scripts]

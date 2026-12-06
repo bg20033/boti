@@ -207,7 +207,7 @@ class Store:
                             "capabilities": ["transcribe", "analyze", "render", "quality", "repair"],
                             "ollama_url": "http://127.0.0.1:11434",
                             "model": "qwen3.5:4b",
-                            "whisper_device": "cpu",
+                            "whisper_device": "auto",
                             "whisper_model": "medium",
                             "encoder": "auto",
                             "verify_tls": True,

@@ -91,7 +91,7 @@ winget install --id Gyan.FFmpeg -e
 winget install --id Ollama.Ollama -e
 ```
 
-Për burime YouTube, yt-dlp mund të kërkojë një runtime JavaScript në main: `winget install --id DenoLand.Deno -e`. Rihap terminalin pas instalimit. Kopjo projektin te secili PC, **pa dosjet `.venv`, `data` dhe `worker-data`**. Çdo PC krijon mjedisin e vet. GPU NVIDIA është opsionale: Ollama përdor përshpejtimin që mbështet, renderimi provon NVENC dhe kthehet te CPU. Whisper përdor CPU/int8 fillimisht. Për `whisper_device: "cuda"` duhen bibliotekat përkatëse CUDA/cuDNN sipas [faster-whisper](https://github.com/SYSTRAN/faster-whisper#gpu).
+Për burime YouTube, yt-dlp mund të kërkojë një runtime JavaScript në main: `winget install --id DenoLand.Deno -e`. Rihap terminalin pas instalimit. Kopjo projektin te secili PC, **pa dosjet `.venv`, `data` dhe `worker-data`**. Çdo PC krijon mjedisin e vet. GPU NVIDIA është opsionale: Ollama përdor përshpejtimin që mbështet, renderimi provon NVENC dhe kthehet te CPU. Në Linux, `uv sync --extra worker` instalon edhe bibliotekat CUDA/cuDNN, dhe Whisper kalon vetë në GPU NVIDIA kur ajo punon (zakonisht 5–10× më shpejt se CPU). Worker-i e provon GPU-në në nisje dhe, nëse prova dështon, punon në CPU dhe diagnoza tregon arsyen. Vlera e vjetër `"whisper_device": "cpu"` nuk e mban më GPU-në të fikur; për CPU të detyruar vendos `"gpu": false`.
 
 ## 2. Përgatit main-in
 
@@ -148,7 +148,7 @@ Konfigurimi përfshin:
   "capabilities": ["transcribe", "analyze", "render", "quality", "repair"],
   "ollama_url": "http://127.0.0.1:11434",
   "model": "qwen3.5:4b",
-  "whisper_device": "cpu",
+  "whisper_device": "auto",
   "whisper_model": "medium",
   "encoder": "auto",
   "verify_tls": true
@@ -157,7 +157,8 @@ Konfigurimi përfshin:
 
 Dy opsione shtesë për shpejtësinë e Whisper (vlerat fillestare punojnë pa ndryshim):
 
-- `whisper_batch_size` (fillimisht `8`): transkriptimi i segmenteve të gjata të VOD-it dekodohet paralelisht. `0` kthen dekodimin e vjetër një nga një. Titrat e klipit final dhe riparimet përdorin gjithmonë dekodimin e vjetër, që kohët e fjalëve të mbeten të sakta. Nëse RAM-i nuk mjafton, ule në `4`.
+- `slots` (fillimisht `3` me GPU, `2` pa GPU): sa punë merr PC-ja njëkohësisht, gjithmonë të llojeve të ndryshme (AI, Whisper, video).
+- `whisper_batch_size` (fillimisht `16` në GPU me ≥10 GB memorie, ndryshe `8`): transkriptimi i segmenteve të gjata të VOD-it dekodohet paralelisht. `0` kthen dekodimin e vjetër një nga një. Titrat e klipit final dhe riparimet përdorin gjithmonë dekodimin e vjetër, që kohët e fjalëve të mbeten të sakta. Nëse RAM-i nuk mjafton, ule në `4`.
 - `whisper_keep_seconds` (fillimisht `300`): modeli mbetet i ngarkuar kaq sekonda pas detyrës së fundit, në vend që të ringarkohet për çdo detyrë. Lirohet menjëherë para analizës me AI dhe kur RAM-i është i ngarkuar. `0` e liron pas çdo detyre.
 
 Në një PC të dobët mund të caktosh vetëm `transcribe` ose `render`; analiza i kalon PC-së që ka modelin. Doctor raporton aftësitë e disponueshme dhe PC-ja merr vetëm ato detyra. Të paktën një PC duhet të mbështetë secilën nga tri fazat.

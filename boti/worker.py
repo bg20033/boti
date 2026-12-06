@@ -5,6 +5,7 @@ import importlib.util
 import logging
 import platform
 import shutil
+import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -14,7 +15,7 @@ import psutil
 from pydantic import BaseModel, Field, field_validator
 
 from boti import __version__
-from boti.ai import LocalAI, release_whisper, transcribe, whisper_resident_gb
+from boti.ai import LocalAI, cuda_whisper_error, release_whisper, transcribe, whisper_resident_gb
 from boti.media import available_encoder, dependencies, render, sha256
 from boti.resources import MemoryGate
 from boti.styles import RENDER_REVISION
@@ -33,10 +34,14 @@ class WorkerConfig(BaseModel):
     )
     ollama_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3.5:4b"
-    whisper_device: str = Field(default="cpu", pattern="^(cpu|cuda)$")
+    # Whisper runs on an NVIDIA GPU whenever one works; "cpu" was the old generated default and no
+    # longer forces the CPU. Set gpu=false to keep everything on the CPU.
+    whisper_device: str = Field(default="auto", pattern="^(auto|cpu|cuda)$")
+    gpu: bool = True
     whisper_model: str = "medium"
-    # Parallel decoding of long source chunks; 0 keeps the sequential decoder.
-    whisper_batch_size: int = Field(default=8, ge=0, le=32)
+    # Parallel decoding of long source chunks; 0 keeps the sequential decoder. Empty picks 16 on a
+    # GPU with room to spare and 8 otherwise.
+    whisper_batch_size: int | None = Field(default=None, ge=0, le=32)
     # Keep Whisper loaded between tasks for this long; 0 frees it after every task.
     whisper_keep_seconds: int = Field(default=300, ge=0, le=3600)
     encoder: str = Field(default="auto", pattern="^(auto|cpu)$")
@@ -45,7 +50,8 @@ class WorkerConfig(BaseModel):
     memory_max_percent: float = Field(default=90, ge=50, le=99)
     # Tasks run side by side when they use different resources (AI model, Whisper, video encode).
     # One task rarely fills a modern PC: a 12-thread CPU sat at ~33% while transcribing alone.
-    slots: int = Field(default=2, ge=1, le=4)
+    # Empty picks 3 with a working GPU (AI, Whisper and encoding each run on it) and 2 without.
+    slots: int | None = Field(default=None, ge=1, le=4)
 
     @field_validator("coordinator_url", "ollama_url")
     @classmethod
@@ -61,6 +67,47 @@ class WorkerConfig(BaseModel):
         return value.rstrip("/")
 
 
+def gpu_info() -> dict:
+    """NVIDIA card name and memory, or {} when there is none."""
+    if not shutil.which("nvidia-smi"):
+        return {}
+    try:
+        output = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+        name, total, free = [part.strip() for part in output.splitlines()[0].split(",")]
+        return {
+            "name": name,
+            "vram_gb": round(float(total) / 1024, 1),
+            "vram_free_gb": round(float(free) / 1024, 1),
+        }
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return {}
+
+
+def resolve_gpu(config: WorkerConfig) -> tuple[WorkerConfig, str]:
+    """Decide once per start where Whisper runs, then size batches and slots for that hardware."""
+    error = "GPU u çaktivizua në konfigurim (gpu: false)"
+    if config.gpu:
+        if importlib.util.find_spec("faster_whisper") is None:
+            error = "Whisper nuk është instaluar"
+        else:
+            error = cuda_whisper_error(config.whisper_model)
+    device = "cpu" if error else "cuda"
+    if error and config.whisper_device == "cuda":
+        log.warning("Whisper nuk mund të përdorë GPU-në (%s); po punon në CPU", error)
+    roomy = gpu_info().get("vram_gb", 0) >= 10
+    update = {"whisper_device": device}
+    if config.whisper_batch_size is None:
+        update["whisper_batch_size"] = 16 if device == "cuda" and roomy else 8
+    if config.slots is None:
+        update["slots"] = 3 if device == "cuda" else 2
+    return config.model_copy(update=update), error
+
+
 def inspect_hardware(config: WorkerConfig, probe_ai=False) -> dict:
     tools = dependencies()
     hardware = {
@@ -74,7 +121,9 @@ def inspect_hardware(config: WorkerConfig, probe_ai=False) -> dict:
         "whisper": importlib.util.find_spec("faster_whisper") is not None,
         "ollama": False,
         "model": config.model,
-        "slots": config.slots,
+        "slots": config.slots or 2,
+        "whisper_device": config.whisper_device,
+        "gpu": gpu_info(),
     }
     try:
         response = httpx.get(f"{config.ollama_url}/api/tags", timeout=5)
@@ -128,6 +177,7 @@ def inspect_hardware(config: WorkerConfig, probe_ai=False) -> dict:
 
 class Worker:
     def __init__(self, config: WorkerConfig):
+        config, self.gpu_error = resolve_gpu(config)
         self.config = config
         self.cache = Path(config.cache_dir).resolve() / config.id
         self.cache.mkdir(parents=True, exist_ok=True)
@@ -140,6 +190,7 @@ class Worker:
         self.memory_gate = MemoryGate()
         self.ai_used = False
         self.ai_resident_gb = 0
+        self.ai_gpu_percent = None  # Share of the loaded AI model in GPU memory; None until seen.
         self.active: dict[str, dict] = {}
         self.lost: set[str] = set()
         self.running: set[asyncio.Task] = set()
@@ -157,14 +208,13 @@ class Worker:
                 async with httpx.AsyncClient(timeout=2) as model_client:
                     response = await model_client.get(self.config.ollama_url + "/api/ps")
                     response.raise_for_status()
-                    self.ai_resident_gb = (
-                        sum(
-                            m.get("size", 0)
-                            for m in response.json().get("models", [])
-                            if m.get("name") == self.config.model
-                        )
-                        / 1024**3
-                    )
+                    loaded = [
+                        m for m in response.json().get("models", []) if m.get("name") == self.config.model
+                    ]
+                    size = sum(m.get("size", 0) for m in loaded)
+                    self.ai_resident_gb = size / 1024**3
+                    if size:
+                        self.ai_gpu_percent = round(100 * sum(m.get("size_vram", 0) for m in loaded) / size)
             except (httpx.HTTPError, ValueError, TypeError):
                 self.ai_resident_gb = 0
             body = {
@@ -176,6 +226,8 @@ class Worker:
                     ),
                     "ai_resident_gb": self.ai_resident_gb,
                     "whisper_resident_gb": whisper_resident_gb(),
+                    "ai_gpu_percent": self.ai_gpu_percent,
+                    "gpu_error": self.gpu_error,
                     "cpu_percent": psutil.cpu_percent(),
                     "free_gb": round(shutil.disk_usage(self.cache).free / 1024**3, 1),
                     "archive_folder": str(self.archive_dir),
@@ -237,7 +289,9 @@ class Worker:
             )
         if task["kind"] == "analyze":
             with httpx.Client(timeout=1200) as client:
-                return LocalAI(self.config.ollama_url, self.config.model, client).analyze(
+                return LocalAI(
+                    self.config.ollama_url, self.config.model, client, self.ai_keep_alive()
+                ).analyze(
                     paths[payload["audio_id"]],
                     paths[payload["proxy_id"]],
                     payload["transcript"],
@@ -251,7 +305,7 @@ class Worker:
 
             with httpx.Client(timeout=1200) as client:
                 return check_rendered(
-                    LocalAI(self.config.ollama_url, self.config.model, client),
+                    LocalAI(self.config.ollama_url, self.config.model, client, self.ai_keep_alive()),
                     paths[payload["asset_id"]],
                     payload,
                     directory,
@@ -273,6 +327,16 @@ class Worker:
             return {**result, "output": str(destination)}
         raise ValueError("Unknown task kind")
 
+    def ai_stays_loaded(self) -> bool:
+        """A model fully in GPU memory holds no RAM, so reloading it for every task only wastes time.
+        It is still unloaded when Whisper shares a small card with it."""
+        if (self.ai_gpu_percent or 0) < 90:
+            return False
+        return self.config.whisper_device != "cuda" or self.hardware.get("gpu", {}).get("vram_gb", 0) >= 10
+
+    def ai_keep_alive(self) -> str:
+        return "10m" if self.ai_stays_loaded() else "30s"
+
     def ai_active(self) -> bool:
         return any(t["kind"] in {"analyze", "quality"} for t in self.active.values())
 
@@ -283,11 +347,12 @@ class Worker:
         directory.mkdir(parents=True, exist_ok=True)
         try:
             if task["kind"] not in {"analyze", "quality"}:
-                if not self.ai_active():  # Never unload the model under a parallel AI task.
+                # Never unload the model under a parallel AI task.
+                if not self.ai_active() and not self.ai_stays_loaded():
                     await self.release_idle_ai()
             else:
                 self.ai_used = True
-            if task["kind"] == "analyze":
+            if task["kind"] == "analyze" and not self.ai_stays_loaded():
                 release_whisper()  # The vision model needs the RAM; analysis never uses Whisper.
             paths = await self.download_assets(task, directory)
             result = await asyncio.to_thread(self.process, task, paths, directory)

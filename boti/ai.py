@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import gc
 import json
 import logging
 import math
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -42,8 +45,74 @@ def whisper_resident_gb() -> float:
         return round(_whisper["bytes"] / 1024**3, 3)
 
 
+def preload_cuda_libraries() -> None:
+    """cuBLAS/cuDNN installed from pip live inside site-packages, where the dynamic loader never
+    looks. Loading them globally first lets CTranslate2 find them by name, without LD_LIBRARY_PATH."""
+    if sys.platform != "linux":
+        return
+    try:
+        import nvidia
+    except ImportError:
+        return
+    pending = [
+        path
+        for base in nvidia.__path__
+        for package in ("cublas", "cudnn")
+        for path in sorted(Path(base, package, "lib").glob("lib*.so*"))
+    ]
+    while pending:  # Libraries depend on each other; retry until nothing more loads.
+        failed = []
+        for path in pending:
+            try:
+                ctypes.CDLL(str(path), mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                failed.append(path)
+        if len(failed) == len(pending):
+            return
+        pending = failed
+
+
+def _probe_cuda(model_name: str) -> None:
+    """Runs in a child process: a missing cuDNN aborts the whole process instead of raising."""
+    import numpy
+
+    preload_cuda_libraries()
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(model_name, device="cuda", compute_type="int8_float16")
+    noise = (numpy.random.default_rng(0).standard_normal(32000) * 0.05).astype("float32")
+    list(model.transcribe(noise, beam_size=1, vad_filter=False)[0])
+
+
+def cuda_whisper_error(model_name: str, timeout: float = 300) -> str:
+    """Empty when Whisper runs on this PC's NVIDIA GPU, otherwise the reason it cannot."""
+    preload_cuda_libraries()
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() < 1:
+            return "Nuk u gjet GPU NVIDIA"
+    except Exception as exc:
+        return f"CTranslate2 nuk e sheh GPU-në: {type(exc).__name__}"
+    try:
+        probe = subprocess.run(
+            [sys.executable, "-c", f"from boti.ai import _probe_cuda; _probe_cuda({model_name!r})"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"Prova e GPU-së dështoi: {type(exc).__name__}"
+    if probe.returncode == 0:
+        return ""
+    lines = [line for line in (probe.stderr or "").splitlines() if line.strip()]
+    return (lines[-1] if lines else f"kodi {probe.returncode}")[:300]
+
+
 def _acquire_whisper(model_name, device):
     """Load Whisper once per worker process; reloading it for every task costs seconds and RAM churn."""
+    if device == "cuda":
+        preload_cuda_libraries()
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
@@ -159,10 +228,12 @@ def split_segments(segments: list[dict], longest: float = 12.0) -> list[dict]:
 
 
 class LocalAI:
-    def __init__(self, url="http://127.0.0.1:11434", model="qwen3.5:4b", client=None):
+    def __init__(self, url="http://127.0.0.1:11434", model="qwen3.5:4b", client=None, keep_alive="30s"):
         self.url = url.rstrip("/")
         self.model = model
         self.client = client or httpx.Client(timeout=1200)
+        # A model held in GPU memory costs no RAM, so it stays loaded instead of reloading per task.
+        self.keep_alive = keep_alive
 
     def chat(self, system: str, prompt: str, schema: dict, images: list[Path] = ()) -> dict:
         response = self.client.post(
@@ -171,7 +242,7 @@ class LocalAI:
                 "model": self.model,
                 "stream": False,
                 "think": False,
-                "keep_alive": "30s",
+                "keep_alive": self.keep_alive,
                 "format": schema,
                 "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 3500, "num_batch": 128},
                 "messages": [

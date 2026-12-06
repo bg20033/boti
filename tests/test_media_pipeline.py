@@ -123,6 +123,8 @@ def test_real_video_end_to_end_with_worker_api_and_tiktok_export(
     assert len(downloads) == 1
 
     def claim():
+        # A real worker heartbeats every 10 s; rendering on a busy PC can outlast the 30 s window.
+        store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"])
         result = client.post("/api/worker/claim", headers=worker_headers["pc-1"])
         assert result.status_code == 200
         return result.json()["task"]
