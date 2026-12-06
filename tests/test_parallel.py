@@ -91,6 +91,36 @@ def test_ai_goes_to_the_much_faster_pc_and_the_slow_one_keeps_executing(store, j
     assert store.claim("pc-3")["kind"] == "analyze"
 
 
+def test_a_pc_whose_gpu_was_fixed_gets_ai_work_back_at_once(store, job):
+    settings = store.settings()
+    settings.analysis_worker_id = None
+    store.save_settings(settings)
+    online(store, "pc-2", available_ram_gb=12)
+    online(store, "pc-3", available_ram_gb=12)
+    slow_history(store, job)  # pc-2 was 10x slower...
+    now = time.time()
+    for _ in range(5):  # ...until its GPU worked again: its latest analyses are as fast as pc-3's.
+        store.execute(
+            "INSERT INTO tasks(id,job_id,kind,task_key,payload,status,worker_id,created,updated,started,finished) "
+            "VALUES (?,?,?,?,'{}','complete','pc-2',?,?,?,?)",
+            (uid(), job, "analyze", uid(), now - 600, now, now - 100, now - 70),
+        )
+    store.add_task(job, "analyze", "a", {})
+    assert store.claim("pc-2")["kind"] == "analyze"
+
+
+def test_old_slow_timings_expire_so_the_pc_is_measured_again(store, job):
+    settings = store.settings()
+    settings.analysis_worker_id = None
+    store.save_settings(settings)
+    online(store, "pc-2", available_ram_gb=12)
+    online(store, "pc-3", available_ram_gb=12)
+    slow_history(store, job)
+    store.execute("UPDATE tasks SET finished=finished-?,started=started-?", (4 * 3600, 4 * 3600))
+    store.add_task(job, "analyze", "a", {})
+    assert store.claim("pc-2")["kind"] == "analyze"
+
+
 def test_slow_pc_still_does_ai_when_the_fast_one_cannot(store, job):
     settings = store.settings()
     settings.analysis_worker_id = None

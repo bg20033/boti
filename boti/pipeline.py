@@ -89,6 +89,10 @@ class Pipeline:
         for candidate in self.store.all("SELECT * FROM jobs WHERE status='queued' ORDER BY created"):
             if candidate["run_mode"] == "trial" and not readiness(self.store)["ready"]:
                 continue
+            # A remux cut off by a restart leaves a half-written copy as large as the VOD; only this
+            # loop downloads, so nothing is writing it now. It must not hold the disk the retry needs.
+            for interrupted in (self.store.config.root / "media" / candidate["id"]).glob("source.temp.*"):
+                interrupted.unlink(missing_ok=True)
             if not self.has_space(self.ingest_need(candidate)):
                 # A long VOD waiting for disk must not block a smaller queued recording.
                 continue

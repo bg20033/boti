@@ -238,3 +238,18 @@ def test_remote_cut_seeks_early_and_trims_the_preroll(tmp_path, monkeypatch):
     assert late[late.index("-i") - 1] == "3588.000" and late[late.index("-t") - 1] == "12.000"
     assert "Referer: https://kick.com/\r\n" in late
     assert early[early.index("-i") - 1] == "0.000" and early[early.index("-t") - 1] == "5.000"
+
+
+def test_a_remux_cut_off_by_a_restart_does_not_hold_the_disk(store, monkeypatch):
+    job, _ = store.create_job(KICK, "v1", ["pc-1-g1"])
+    directory = store.config.root / "media" / job
+    directory.mkdir(parents=True)
+    finished = directory / "source.mp4"
+    finished.write_bytes(b"x" * 100)
+    interrupted = directory / "source.temp.mp4"
+    interrupted.write_bytes(b"x" * 90)
+    pipeline = Pipeline(store)
+    started = []
+    monkeypatch.setattr(pipeline, "ingest", lambda row: started.append(row["id"]))
+    pipeline.ingest_next()
+    assert started == [job] and finished.exists() and not interrupted.exists()

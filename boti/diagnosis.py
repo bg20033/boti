@@ -365,11 +365,15 @@ def diagnose(store, now=None):
                 ],
             )
         )
-    speeds = store.all(
-        """SELECT worker_id,kind,count(*) n,avg(finished-started) seconds FROM tasks WHERE status='complete'
-        AND finished>? AND started IS NOT NULL AND worker_id IS NOT NULL GROUP BY worker_id,kind HAVING n>=5""",
-        (since,),
-    )
+    from boti.db import recent_speeds
+
+    # The latest tasks only: a PC whose GPU was fixed an hour ago is no longer slow.
+    with store.connect() as db:
+        recent = recent_speeds(db, tuple(KIND_NAMES), now - store.SLOW_AI_WINDOW)
+    speeds = [
+        {"worker_id": worker_id, "kind": kind, "n": 5, "seconds": seconds}
+        for (worker_id, kind), seconds in recent.items()
+    ]
     for kind in KIND_NAMES:
         rows = [row for row in speeds if row["kind"] == kind]
         if len(rows) < 2:
@@ -386,7 +390,7 @@ def diagnose(store, now=None):
                         f"{row['worker_id']} bën {KIND_NAMES[kind]} "
                         f"{row['seconds'] / fastest['seconds']:.0f}× më ngadalë",
                         [
-                            f"{row['worker_id']}: {row['seconds'] / 60:.1f} min mesatarisht ({row['n']} punë); "
+                            f"{row['worker_id']}: {row['seconds'] / 60:.1f} min (mesorja e {row['n']} punëve të fundit); "
                             f"{fastest['worker_id']}: {fastest['seconds'] / 60:.1f} min."
                         ],
                         [

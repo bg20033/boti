@@ -4,6 +4,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import statistics
 import time
 import uuid
 from contextlib import contextmanager
@@ -105,6 +106,25 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE INDEX IF NOT EXISTS quota_project ON quota_events(project_id,created);
 CREATE INDEX IF NOT EXISTS assets_job ON assets(job_id);
 """
+
+
+def recent_speeds(db, kinds, since, samples=5) -> dict[tuple[str, str], float]:
+    """Median seconds of each PC's latest `samples` finished tasks per kind, for PCs with that many
+    since `since`. The median of recent work follows a fixed GPU at once and ignores one odd task."""
+    marks = ",".join("?" for _ in kinds)
+    rows = db.execute(
+        f"""SELECT worker_id,kind,seconds FROM (
+            SELECT worker_id,kind,finished-started seconds,
+            row_number() OVER (PARTITION BY worker_id,kind ORDER BY finished DESC) position
+            FROM tasks WHERE kind IN ({marks}) AND status='complete' AND finished>?
+            AND started IS NOT NULL AND worker_id IS NOT NULL)
+        WHERE position<=?""",
+        (*kinds, since, samples),
+    ).fetchall()
+    grouped: dict[tuple[str, str], list[float]] = {}
+    for row in rows:
+        grouped.setdefault((row["worker_id"], row["kind"]), []).append(row["seconds"])
+    return {key: statistics.median(values) for key, values in grouped.items() if len(values) >= samples}
 
 
 class Store:
@@ -391,23 +411,19 @@ class Store:
 
     SLOW_AI_FACTOR = 3
     SLOW_AI_MIN_SAMPLES = 5
+    SLOW_AI_WINDOW = 3 * 3600
 
     def slow_ai_kinds(self, db, worker_id, eligible, now) -> set[str]:
         """AI kinds this PC should leave to a much faster PC that can also do them.
 
-        Measured over the last 7 days: a PC whose AI runs on the CPU can take 8x longer per task,
-        so its time is better spent on transcription and rendering."""
+        Judged on each PC's latest tasks only: a PC whose AI ran on the CPU can take 8x longer, but
+        once its GPU works again it must not stay locked out by days of old timings. Without recent
+        timings a PC is not excluded, so it gets new work and is measured again."""
         cached = getattr(self, "_ai_speed", None)
         if not cached or now - cached[0] > 300:
-            speeds = {
-                (row["worker_id"], row["kind"]): row["seconds"]
-                for row in db.execute(
-                    """SELECT worker_id,kind,avg(finished-started) seconds FROM tasks
-                    WHERE kind IN ('analyze','quality') AND status='complete' AND finished>?
-                    AND started IS NOT NULL GROUP BY worker_id,kind HAVING count(*)>=?""",
-                    (now - 7 * 86400, self.SLOW_AI_MIN_SAMPLES),
-                )
-            }
+            speeds = recent_speeds(
+                db, ("analyze", "quality"), now - self.SLOW_AI_WINDOW, self.SLOW_AI_MIN_SAMPLES
+            )
             self._ai_speed = cached = (now, speeds)
         speeds = cached[1]
         slow = set()
@@ -447,7 +463,7 @@ class Store:
             blocked = {
                 row["id"]: every_kind
                 if len(running.get(row["id"], [])) >= worker_slots(row["hardware"])
-                else every_kind - free_kinds(running.get(row["id"], []), every_kind)
+                else every_kind - free_kinds(running.get(row["id"], []), every_kind, row["hardware"])
                 for row in workers
             }
             from boti.styles import RENDER_REVISION
@@ -467,7 +483,7 @@ class Store:
                 )[worker_id]
                 for revision in range(RENDER_REVISION + 1)
             ]
-            capabilities = free_kinds(mine, set().union(*by_revision))
+            capabilities = free_kinds(mine, set().union(*by_revision), worker["hardware"])
             if capabilities & {"analyze", "quality"}:
                 # Eligibility of every PC regardless of its current load: a fast PC that is merely
                 # busy will be free in a minute, while a slow one takes many minutes per AI task.

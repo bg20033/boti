@@ -157,11 +157,15 @@ def check_rendered(ai, path, payload, work, config=None):
     observed = []
     alignment = {"passed": True, "mode": "not_requested"}
     if config is not None:
-        from boti.ai import transcribe
+        from boti.ai import release_whisper, transcribe
 
         detected = transcribe(
             path, config.whisper_model, config.whisper_device, language=payload.get("language")
         )
+        if config.whisper_device == "cuda":
+            # The AI model needs the GPU memory next; reloading Whisper later takes about 2 s,
+            # while an AI model pushed partly onto the CPU runs several times slower.
+            release_whisper()
         observed = detected["segments"]
         alignment = caption_alignment(segments, observed)
     technical["caption_alignment"] = alignment

@@ -66,3 +66,32 @@ def test_diagnosis_names_a_pc_whose_gpu_sits_idle(store):
     assert "gpu_unused_pc-1" not in found
     evidence = " ".join(found["gpu_unused_pc-2"]["evidence"])
     assert "libcudnn" in evidence and "35%" in evidence
+
+
+def test_ai_and_whisper_take_turns_on_a_small_gpu_but_video_runs_alongside():
+    from boti.routing import free_kinds
+
+    every = {"analyze", "quality", "transcribe", "repair", "render"}
+    small = {"whisper_device": "cuda", "gpu": {"name": "RTX 2060", "vram_gb": 6.0}}
+    large = {"whisper_device": "cuda", "gpu": {"name": "RTX 3090", "vram_gb": 24.0}}
+    assert free_kinds(["analyze"], every, small) == {"render"}
+    assert free_kinds(["transcribe"], every, small) == {"render"}
+    assert free_kinds(["analyze"], every, large) == {"transcribe", "repair", "render"}
+    assert free_kinds(["analyze"], every, {"whisper_device": "cpu"}) == {"transcribe", "repair", "render"}
+
+
+def test_the_main_never_hands_a_small_gpu_pc_whisper_next_to_its_ai_task(store):
+    import json
+
+    small = {"slots": 3, "whisper_device": "cuda", "gpu": {"vram_gb": 6.0}, "quality_revision": 1}
+    store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"], small)
+    job, _ = store.create_job("https://twitch.tv/videos/5", "5", ["pc-1-g1"])
+    store.execute("UPDATE jobs SET status='processing' WHERE id=?", (job,))
+    for kind in ("analyze", "transcribe"):
+        store.execute(
+            "INSERT INTO tasks(id,job_id,kind,task_key,payload,status,created,updated) "
+            "VALUES (?,?,?,?,?, 'queued',0,0)",
+            (kind, job, kind, kind, json.dumps({})),
+        )
+    first = store.claim("pc-1")
+    assert first and store.claim("pc-1") is None

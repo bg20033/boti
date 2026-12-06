@@ -26,10 +26,23 @@ def worker_slots(hardware) -> int:
     return max(1, min(4, slots)) if type(slots) is int else 1
 
 
-def free_kinds(running_kinds, capabilities):
+def shares_small_gpu(hardware) -> bool:
+    """Whisper and the AI model both on a card too small for the two: an RTX 2060 has 6 GB and the
+    model with its context takes ~5 GB, so a parallel Whisper would run out of GPU memory."""
+    if isinstance(hardware, str):
+        hardware = json.loads(hardware or "{}")
+    hardware = hardware or {}
+    vram = (hardware.get("gpu") or {}).get("vram_gb", 0)
+    return hardware.get("whisper_device") == "cuda" and type(vram) in (int, float) and vram < 10
+
+
+def free_kinds(running_kinds, capabilities, hardware=None):
     """Capabilities still usable next to the tasks a worker is already running."""
-    occupied = {RESOURCE_CLASS.get(kind, kind) for kind in running_kinds}
-    return {kind for kind in capabilities if RESOURCE_CLASS.get(kind, kind) not in occupied}
+    classes = dict(RESOURCE_CLASS)
+    if shares_small_gpu(hardware):
+        classes.update(transcribe="ai", repair="ai")  # One GPU model at a time; video still runs alongside.
+    occupied = {classes.get(kind, kind) for kind in running_kinds}
+    return {kind for kind in capabilities if classes.get(kind, kind) not in occupied}
 
 
 def eligible_capabilities(
