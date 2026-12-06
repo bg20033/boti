@@ -18,7 +18,10 @@ def eligible_capabilities(
     quality_parallel_workers=1,
     memory_min_available_gb=2,
     memory_max_percent=90,
+    busy=frozenset(),
 ):
+    """busy: workers currently running a task. The main helps with execution only when every
+    capable remote PC is busy, so queued transcripts/renders never wait on an idle main."""
     now = time.time() if now is None else now
     available = {}
     hardware_by_id = {}
@@ -70,9 +73,13 @@ def eligible_capabilities(
             for identity, capabilities in available.items():
                 if identity not in targets:
                     capabilities.discard("quality")
-    # Keep execution on remote PCs, even while they are busy. When no capable
-    # remote remains connected, the main can continue the queue by itself.
+    # Execution belongs to the remote PCs while one of them is free to take it. When all capable
+    # remotes are busy (or none is connected), the main joins in instead of idling next to a queue.
     for kind in EXECUTION:
-        if any(kind in caps for identity, caps in available.items() if identity != primary_id):
+        if any(
+            kind in caps and identity not in busy
+            for identity, caps in available.items()
+            if identity != primary_id
+        ):
             primary.discard(kind)
     return available

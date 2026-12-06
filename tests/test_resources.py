@@ -13,6 +13,31 @@ def test_memory_gate_resumes_with_headroom_and_supports_legacy_heartbeats():
     assert ai_memory_blocked({"available_ram_gb": 3})
     assert not ai_memory_blocked({"available_ram_gb": 3, "ai_resident_gb": 4})
     assert not ai_memory_blocked({"available_ram_gb": 8})
+    # Whisper is released before analysis, so its RAM is available to the AI model.
+    assert ai_memory_blocked({"available_ram_gb": 5.2})
+    assert not ai_memory_blocked({"available_ram_gb": 5.2, "whisper_resident_gb": 1.1})
+    assert ai_memory_blocked({"available_ram_gb": 5.2, "whisper_resident_gb": float("nan")})
+
+
+def test_whisper_footprint_is_measured_while_loaded_and_cleared_on_release(monkeypatch):
+    import sys
+    import types
+
+    from boti import ai
+
+    rss = iter([1_000_000_000, 2_200_000_000])
+    monkeypatch.setattr(ai, "_process_rss", lambda: next(rss))
+    monkeypatch.setitem(
+        sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=lambda *a, **k: object())
+    )
+    monkeypatch.setattr(
+        ai, "_whisper", {"key": None, "model": None, "users": 0, "last_used": 0.0, "bytes": 0}
+    )
+    assert ai.whisper_resident_gb() == 0
+    ai._acquire_whisper("medium", "cpu")
+    ai._release_use()
+    assert ai.whisper_resident_gb() == round(1_200_000_000 / 1024**3, 3)
+    assert ai.release_whisper() and ai.whisper_resident_gb() == 0
 
 
 def test_memory_pressure_on_main_offloads_analysis_without_consuming_a_lease(store):

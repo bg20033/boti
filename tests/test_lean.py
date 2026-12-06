@@ -71,6 +71,24 @@ def test_lean_resume_keeps_its_own_fragments_and_switch_off_restores_full_qualit
     assert seen[-1]["format"] == KickVOD.format and not partial.exists()
 
 
+def test_resume_refetches_fragments_cut_off_by_a_restart(store, monkeypatch):
+    job, _ = store.create_job(KICK, "v1", ["pc-1-g1"])
+    directory = store.config.root / "media" / job
+    directory.mkdir(parents=True)
+    store.execute("UPDATE jobs SET metadata=? WHERE id=?", (encode({"lean": True}), job))
+    finished, cut_off, state = (
+        directory / "source.mp4.part-Frag2",
+        directory / "source.mp4.part-Frag3.part",
+        directory / "source.mp4.ytdl",
+    )
+    for path in (finished, cut_off, state):
+        path.write_bytes(b"x")
+    monkeypatch.setattr("yt_dlp.YoutubeDL", downloader([]))
+    with pytest.raises(Stop):
+        Pipeline(store).ingest(store.one("SELECT * FROM jobs WHERE id=?", (job,)))
+    assert finished.exists() and state.exists() and not cut_off.exists()
+
+
 def test_queue_ignores_the_stale_full_quality_estimate_of_a_lean_job(store, monkeypatch):
     job, _ = store.create_job(KICK, "v1", ["pc-1-g1"])
     store.execute(

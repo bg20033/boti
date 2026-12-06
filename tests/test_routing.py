@@ -31,13 +31,23 @@ def test_editorial_tasks_stay_on_primary_even_if_busy(routed, kind):
 
 
 @pytest.mark.parametrize("kind", ["transcribe", "render", "repair"])
-def test_execution_goes_to_remote_even_if_busy(routed, kind):
+def test_execution_goes_to_an_idle_remote_and_the_main_helps_when_all_are_busy(routed, kind):
     store, job_id = routed
     first = store.add_task(job_id, kind, "first", {}, preferred="pc-1")
-    store.add_task(job_id, kind, "second", {})
-    assert store.claim("pc-1") is None
+    second = store.add_task(job_id, kind, "second", {})
+    assert store.claim("pc-1") is None  # pc-2 is free, so the main stays on editorial work.
     assert store.claim("pc-2")["id"] == first
-    assert store.claim("pc-1") is None
+    assert store.claim("pc-1")["id"] == second  # The queue must not wait on an idle main.
+
+
+def test_main_does_not_take_execution_while_another_remote_is_idle(routed):
+    store, job_id = routed
+    store.heartbeat("pc-3", ALL)
+    store.add_task(job_id, "transcribe", "first", {})
+    store.add_task(job_id, "transcribe", "second", {})
+    assert store.claim("pc-2")["kind"] == "transcribe"
+    assert store.claim("pc-1") is None  # pc-3 can still take it.
+    assert store.claim("pc-3")["kind"] == "transcribe"
 
 
 @pytest.mark.parametrize("kind", ALL)

@@ -21,7 +21,22 @@ log = logging.getLogger(__name__)
 
 
 _whisper_lock = threading.Lock()
-_whisper = {"key": None, "model": None, "users": 0, "last_used": 0.0}
+_whisper = {"key": None, "model": None, "users": 0, "last_used": 0.0, "bytes": 0}
+
+
+def _process_rss() -> int:
+    try:
+        import psutil
+
+        return psutil.Process().memory_info().rss
+    except Exception:
+        return 0
+
+
+def whisper_resident_gb() -> float:
+    """RAM held by the cached Whisper model; it is released before AI work, so it counts as free."""
+    with _whisper_lock:
+        return round(_whisper["bytes"] / 1024**3, 3) if _whisper["model"] is not None else 0.0
 
 
 def _acquire_whisper(model_name, device):
@@ -33,12 +48,14 @@ def _acquire_whisper(model_name, device):
     key = (WhisperModel, model_name, device)
     with _whisper_lock:
         if _whisper["key"] != key:
-            _whisper.update(key=None, model=None)
+            _whisper.update(key=None, model=None, bytes=0)
             gc.collect()
+            before = _process_rss()
             _whisper["model"] = WhisperModel(
                 model_name, device=device, compute_type="int8" if device == "cpu" else "int8_float16"
             )
             _whisper["key"] = key
+            _whisper["bytes"] = max(0, _process_rss() - before)
         _whisper["users"] += 1
         return _whisper["model"]
 
@@ -58,7 +75,7 @@ def release_whisper(idle_seconds: float = 0) -> bool:
             or time.monotonic() - _whisper["last_used"] < idle_seconds
         ):
             return False
-        _whisper.update(key=None, model=None)
+        _whisper.update(key=None, model=None, bytes=0)
     gc.collect()
     return True
 

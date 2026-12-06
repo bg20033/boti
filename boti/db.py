@@ -404,6 +404,10 @@ class Store:
             ).fetchone():
                 return None
             workers = db.execute("SELECT id,capabilities,hardware,last_seen,paused FROM workers").fetchall()
+            busy = frozenset(
+                row["worker_id"]
+                for row in db.execute("SELECT DISTINCT worker_id FROM tasks WHERE status='running'")
+            )
             from boti.styles import RENDER_REVISION
 
             # Capabilities per render revision: a worker only renders the styles it reports.
@@ -417,6 +421,7 @@ class Store:
                     quality_parallel_workers=settings.quality_parallel_workers,
                     memory_min_available_gb=settings.memory_min_available_gb,
                     memory_max_percent=settings.memory_max_percent,
+                    busy=busy,
                 )[worker_id]
                 for revision in range(RENDER_REVISION + 1)
             ]

@@ -54,7 +54,11 @@ def ai_memory_blocked(hardware):
         available = hardware["ram_gb"] * (1 - hardware["ram_percent"] / 100)
     if type(available) not in (int, float) or not math.isfinite(available):
         return False
-    resident = hardware.get("ai_resident_gb", 0)
-    if type(resident) not in (int, float) or not math.isfinite(resident):
-        resident = 0
-    return available + max(0, resident) < 6
+    # The loaded AI model and the cached Whisper model (released before every AI task) both
+    # become free for the next AI task, so neither may block it.
+    releasable = 0
+    for key in ("ai_resident_gb", "whisper_resident_gb"):
+        value = hardware.get(key, 0)
+        if type(value) in (int, float) and math.isfinite(value):
+            releasable += max(0, value)
+    return available + releasable < 6

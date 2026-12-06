@@ -14,7 +14,7 @@ import psutil
 from pydantic import BaseModel, Field, field_validator
 
 from boti import __version__
-from boti.ai import LocalAI, release_whisper, transcribe
+from boti.ai import LocalAI, release_whisper, transcribe, whisper_resident_gb
 from boti.media import available_encoder, dependencies, render, sha256
 from boti.resources import MemoryGate
 from boti.styles import RENDER_REVISION
@@ -170,6 +170,7 @@ class Worker:
                         min_gb=self.config.memory_min_available_gb, max_percent=self.config.memory_max_percent
                     ),
                     "ai_resident_gb": self.ai_resident_gb,
+                    "whisper_resident_gb": whisper_resident_gb(),
                     "cpu_percent": psutil.cpu_percent(),
                     "free_gb": round(shutil.disk_usage(self.cache).free / 1024**3, 1),
                     "archive_folder": str(self.archive_dir),

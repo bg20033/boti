@@ -210,6 +210,10 @@ class Pipeline:
                 # Partial fragments of the other quality cannot be resumed into this format.
                 for partial in directory.glob("source.*"):
                     partial.unlink(missing_ok=True)
+            # A fragment cut off by a restart can't be resumed by range (HTTP 416); fetch it again.
+            # Finished fragments and yt-dlp's resume state are kept.
+            for fragment in directory.glob("source.*-Frag*.part"):
+                fragment.unlink(missing_ok=True)
             options = {
                 "format": adapter.lean_format if lean else adapter.format,
                 "merge_output_format": "mp4",
