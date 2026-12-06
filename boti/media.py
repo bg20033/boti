@@ -140,6 +140,40 @@ def make_proxy(source: Path, destination: Path, start: float, length: float):
 
 def cut_segment(source: Path, destination: Path, start: float, length: float):
     # Accurate decoding at the boundary preserves the hook. Only this selected segment crosses the LAN.
+    encode_segment(["-ss", str(start), "-i", str(source)], "0:a:0", destination, length)
+
+
+REMOTE_PREROLL = 12.0  # Longer than one HLS segment on Kick/Twitch.
+
+
+def cut_remote(streams: list[dict], destination: Path, start: float, length: float):
+    """Cut a clip straight from the provider: only the HLS/DASH pieces covering it are fetched.
+
+    streams: the chosen format, or separate video then audio formats, each with url/http_headers.
+    """
+    seek = max(0.0, start - REMOTE_PREROLL)
+    inputs = []
+    for stream in streams:
+        if stream["url"].startswith(("https://", "http://")):
+            headers = "".join(f"{k}: {v}\r\n" for k, v in (stream.get("http_headers") or {}).items())
+            # A stalled CDN must fail the attempt (and be retried later), not hang the pipeline.
+            inputs += ["-rw_timeout", "30000000", *(["-headers", headers] if headers else [])]
+        # HLS seeking can land on the segment after the requested time, silently dropping the
+        # clip's first seconds. Seek a little earlier and discard the pre-roll while decoding.
+        inputs += ["-ss", f"{seek:.3f}", "-i", stream["url"]]
+    encode_segment(
+        inputs,
+        "1:a:0" if len(streams) > 1 else "0:a:0",
+        destination,
+        length,
+        timeout=int(240 + 6 * length),
+        skip=start - seek,
+    )
+
+
+def encode_segment(
+    inputs: list[str], audio: str, destination: Path, length: float, timeout=3600, skip: float = 0
+):
     temp = destination.with_name(destination.stem + ".part.mp4")
     run(
         [
@@ -148,16 +182,14 @@ def cut_segment(source: Path, destination: Path, start: float, length: float):
             "-loglevel",
             "error",
             "-y",
-            "-ss",
-            str(start),
-            "-i",
-            str(source),
+            *inputs,
+            *(["-ss", f"{skip:.3f}"] if skip else []),
             "-t",
             str(length),
             "-map",
             "0:v:0",
             "-map",
-            "0:a:0",
+            audio,
             "-c:v",
             "libx264",
             "-preset",
@@ -173,7 +205,8 @@ def cut_segment(source: Path, destination: Path, start: float, length: float):
             "-movflags",
             "+faststart",
             str(temp),
-        ]
+        ],
+        timeout=timeout,
     )
     temp.replace(destination)
 
@@ -483,6 +516,155 @@ def face_center(video: Path) -> float | None:
         capture.release()
 
 
+def find_webcam(video: Path, samples: int = 8) -> dict | None:
+    """Locate a streamer's webcam overlay as frame fractions, or None when unsure.
+
+    Any doubt returns None so the caller keeps the full-frame layout.
+    """
+    try:
+        import cv2
+    except ImportError:
+        return None
+    capture = cv2.VideoCapture(str(video))
+    grays = []
+    try:
+        total = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+        for index in range(samples):
+            capture.set(cv2.CAP_PROP_POS_FRAMES, total * (index + 0.5) / samples)
+            ok, frame = capture.read()
+            if ok:
+                rows, columns = frame.shape[:2]
+                small = cv2.resize(
+                    frame, (640, max(2, round(rows * 640 / columns))), interpolation=cv2.INTER_AREA
+                )
+                grays.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+    finally:
+        capture.release()
+    if len(grays) < 4:
+        return None
+    detector = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    faces = [
+        (index, x + w / 2, y + w / 2, float(w))
+        for index, gray in enumerate(grays)
+        for x, y, w, _ in detector.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=6, minSize=(18, 18))
+    ]
+    return webcam_box(grays, faces)
+
+
+def webcam_box(grays: list, faces: list[tuple[int, float, float, float]]) -> dict | None:
+    """Box around steady, living faces (frame, centre x, centre y, size) with persistent borders.
+
+    A webcam is where real faces stay put (and move, unlike faces painted in game art) inside the
+    largest rectangle whose four borders persist in every frame and whose pixels all keep changing.
+    """
+    import cv2
+    import numpy as np
+
+    height, width = grays[0].shape
+    clusters: list[list[tuple[int, float, float, float]]] = []
+    for face in faces:
+        for cluster in clusters:
+            _, cx, cy, size = cluster[0]
+            if abs(face[1] - cx) < 0.8 * size and abs(face[2] - cy) < 0.8 * size:
+                cluster.append(face)
+                break
+        else:
+            clusters.append([face])
+
+    def alive(cluster):
+        _, cx, cy, size = cluster[0]
+        x0, y0, side = int(max(0, cx - size / 2)), int(max(0, cy - size / 2)), int(size)
+        crops = [gray[y0 : y0 + side, x0 : x0 + side].astype(np.int16) for gray in grays]
+        return np.mean([np.abs(a - b).mean() for a, b in zip(crops, crops[1:], strict=False)]) >= 1.5
+
+    steady = [c for c in clusters if len({f[0] for f in c}) >= max(2, 0.4 * len(grays)) and alive(c)]
+    if not steady:
+        return None
+    faces = [face for cluster in steady for face in cluster]
+    size = float(np.median([face[3] for face in faces]))
+    left, right = min(f[1] for f in faces), max(f[1] for f in faces)
+    top, bottom = min(f[2] for f in faces), max(f[2] for f in faces)
+    # Overlay borders are edges in every frame; moving content averages out. Frame edges count as borders.
+    persistence = np.mean([cv2.Canny(cv2.GaussianBlur(g, (3, 3), 0), 40, 120) > 0 for g in grays], axis=0)
+    lines = cv2.dilate((persistence >= 0.6).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.int32)
+    lines[:, [0, -1]] = 1
+    lines[[0, -1], :] = 1
+    down = np.vstack([np.zeros((1, width), np.int32), np.cumsum(lines, axis=0)])
+    across = np.hstack([np.zeros((height, 1), np.int32), np.cumsum(lines, axis=1)])
+
+    def columns(y0, y1):  # share of rows y0..y1 on a line, for every column
+        return (down[y1 + 1] - down[y0]) / (y1 - y0 + 1)
+
+    def rows(x0, x1):
+        return (across[:, x1 + 1] - across[:, x0]) / (x1 - x0 + 1)
+
+    band = columns(max(0, int(top - size / 2)), min(height - 1, int(bottom + size / 2)))
+    side = rows(max(0, int(left - size / 2)), min(width - 1, int(right + size / 2)))
+
+    def candidates(scores, start, stop):
+        # One position per line: dilation makes each border a few pixels wide.
+        found, run = [], []
+        for index in [*range(start, stop), None]:
+            if index is not None and scores[index] >= 0.4 and (not run or index == run[-1] + 1):
+                run.append(index)
+                continue
+            if run:
+                found.append(max(run, key=lambda i: scores[i]))
+            run = [index] if index is not None and scores[index] >= 0.4 else []
+        return found[-60:] if start == 0 else found[:60]  # the lines nearest the faces
+
+    lefts = candidates(band, 0, int(left))
+    rights = candidates(band, int(right) + 1, width)
+    tops = np.array(candidates(side, 0, int(top)), dtype=int)
+    bottoms = np.array(candidates(side, int(bottom) + 1, height), dtype=int)
+    if not (lefts and rights and len(tops) and len(bottoms)):
+        return None
+    # Camera pixels change in every frame (sensor noise, people moving); UI, borders and bars do not.
+    stack = np.array(grays, dtype=np.int16)
+    alive = (np.median(np.abs(np.diff(stack, axis=0)), axis=0) >= 1).astype(np.int32)
+    living = np.pad(alive.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    y0s, y1s = tops[:, None], bottoms[None, :]
+    spans = y1s - y0s + 1
+    found = []
+    for x0 in lefts:
+        for x1 in rights:
+            w = x1 - x0 + 1
+            if not 1.8 * size <= w <= 14 * size:
+                continue
+            ok = (spans >= 1.6 * size) & (w / spans >= 0.6) & (w / spans <= 2.4)
+            ok &= (w * spans >= 0.015 * width * height) & (w * spans <= 0.4 * width * height)
+            ok &= (down[y1s + 1, x0] - down[y0s, x0]) / spans >= 0.72
+            ok &= (down[y1s + 1, x1] - down[y0s, x1]) / spans >= 0.72
+            edges = rows(x0, x1)
+            ok &= (edges[tops] >= 0.72)[:, None] & (edges[bottoms] >= 0.72)[None, :]
+            for i, j in zip(*np.nonzero(ok), strict=True):
+                found.append((int(w * spans[i, j]), x0, int(tops[i]), x1, int(bottoms[j])))
+
+    # Largest bordered box that is camera footage throughout. Static person outlines inside a webcam
+    # form smaller boxes too; a box spilling into UI or a still background is not alive enough.
+    def share(x0, y0, x1, y1):  # living part of the pixels strictly between the lines
+        total = living[y1, x1] - living[y0 + 1, x1] - living[y1, x0 + 1] + living[y0 + 1, x0 + 1]
+        return total / max(1, (x1 - x0 - 1) * (y1 - y0 - 1))
+
+    for _, x0, y0, x1, y1 in sorted(found, reverse=True):
+        if share(x0, y0, x1, y1) < 0.8:
+            continue
+        # Each edge too: a box stretched over a still margin or bar has one dead side.
+        dx, dy = max(4, (x1 - x0) // 12), max(4, (y1 - y0) // 12)
+        strips = ((x0, y0, x0 + dx, y1), (x1 - dx, y0, x1, y1), (x0, y0, x1, y0 + dy), (x0, y1 - dy, x1, y1))
+        if min(share(*strip) for strip in strips) < 0.6:
+            continue
+        # Step inside the border so its line never shows in the crop.
+        x0, y0, x1, y1 = x0 + 2, y0 + 2, x1 - 2, y1 - 2
+        return {
+            "x": round(x0 / width, 4),
+            "y": round(y0 / height, 4),
+            "w": round((x1 - x0) / width, 4),
+            "h": round((y1 - y0) / height, 4),
+        }
+    return None
+
+
 def available_encoder(preference="auto") -> str:
     if preference == "cpu":
         return "libx264"
@@ -529,14 +711,6 @@ def render(
     if rules.get("logo_sha256") and (logo is None or sha256(logo) != rules["logo_sha256"]):
         # Never deliver a campaign clip silently missing its required logo.
         raise ValueError("Logoja e fushatës mungon ose nuk përputhet me rregullat")
-    captions_ass(
-        payload.get("segments", []),
-        subtitles,
-        length,
-        payload.get("caption_style", "highlight"),
-        overlays,
-        editing.model_dump(),
-    )
     audio_filter, audio_report = loudness_filter(source, length)
     info = probe(source)
     stream = next(s for s in info["streams"] if s["codec_type"] == "video")
@@ -545,24 +719,45 @@ def render(
     mode = "fit" if payload.get("force_fit") else profile.get("mode", "auto")
     if mode == "auto":
         mode = payload.get("content_type", "mixed")
-    camera = profile.get("camera")
-    center = face_center(source) if mode == "talk" else None
+    camera, camera_source = None, ""
+    if mode != "fit" and width / height > 1.2:
+        camera, camera_source = profile.get("camera"), "profile"
+        if not camera:
+            camera, camera_source = find_webcam(source), "auto"
+    center = face_center(source) if mode == "talk" and not camera else None
     layout = "fit"
-    if mode == "gaming" and camera:
+    if camera:
         from boti.models import Box
 
         box = Box.model_validate(camera)
         crop_w, crop_h = max(2, int(width * box.w) // 2 * 2), max(2, int(height * box.h) // 2 * 2)
         crop_x = min(int(width * box.x) // 2 * 2, (width - crop_w) // 2 * 2)
         crop_y = min(int(height * box.y) // 2 * 2, (height - crop_h) // 2 * 2)
+        # Streamer on top at the webcam's own shape, the screen filling the rest: no empty bands.
+        cam_h = int(min(840, max(560, 1080 * crop_h / crop_w))) // 2 * 2
+        screen_h = 1920 - cam_h
+        view_w = min(width, int(height * 1080 / screen_h)) // 2 * 2
+        view_h = min(height, int(view_w * screen_h / 1080)) // 2 * 2
+        view_x = (width - view_w) // 2
+        if crop_x < view_x + view_w and view_x < crop_x + crop_w:
+            # Keep the webcam out of the screen half instead of showing the streamer twice.
+            if crop_x + crop_w / 2 < width / 2:
+                view_x = min(width - view_w, crop_x + crop_w)
+            else:
+                view_x = max(0, crop_x - view_w)
+        view_x, view_y = view_x // 2 * 2, (height - view_h) // 4 * 2
         graph = (
-            f"[0:v]split=2[g][c];[g]scale=1080:1320:force_original_aspect_ratio=decrease,"
-            f"pad=1080:1320:(ow-iw)/2:(oh-ih)/2:color=0x132a4a[g1];"
-            f"[c]crop={crop_w}:{crop_h}:{crop_x}:{crop_y},"
-            "scale=1080:600:force_original_aspect_ratio=decrease,"
-            "pad=1080:600:(ow-iw)/2:(oh-ih)/2:color=0x132a4a[c1];[c1][g1]vstack=inputs=2[layout];"
+            f"[0:v]split=2[g][c];[c]crop={crop_w}:{crop_h}:{crop_x}:{crop_y},"
+            f"scale=1080:{cam_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            # Faces sit in the upper part of a webcam: trim tall cams mostly from the bottom.
+            f"crop=1080:{cam_h}:(iw-ow)/2:(ih-oh)*0.3[c1];"
+            f"[g]crop={view_w}:{view_h}:{view_x}:{view_y},"
+            f"scale=1080:{screen_h}:force_original_aspect_ratio=increase,crop=1080:{screen_h}[g1];"
+            f"[c1][g1]vstack=inputs=2,drawbox=x=0:y={cam_h - 3}:w=iw:h=6:color=black@0.6:t=fill[layout];"
         )
         layout = "camera_game"
+        # The headline sits across the seam, not over the streamer's face.
+        overlays["title_margin"] = cam_h - 40
     elif center is not None and width / height > 9 / 16:
         crop_width = int(height * 9 / 16) // 2 * 2
         left = int(max(0, min(width - crop_width, center * width - crop_width / 2))) // 2 * 2
@@ -578,27 +773,54 @@ def render(
             "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];"
             "[back][front]overlay=(W-w)/2:(H-h)/2[layout];"
         )
-    if editing.color_enhance:
+    captions_ass(
+        payload.get("segments", []),
+        subtitles,
+        length,
+        payload.get("caption_style", "highlight"),
+        overlays,
+        editing.model_dump(),
+    )
+    cinematic = editing.look == "cinematic"
+    if cinematic:
+        # Film grade: slightly lower saturation, cool shadows / warm highlights, soft S-curve with
+        # lifted blacks. Applied to the source so the blurred background matches the foreground.
+        graph = (
+            "[0:v]eq=contrast=1.05:saturation=0.9:gamma=0.98,"
+            "colorbalance=rs=-0.04:bs=0.05:rh=0.05:bh=-0.04,"
+            "curves=master='0/0.03 0.3/0.26 0.7/0.76 1/0.97'[graded];" + graph.replace("[0:v]", "[graded]", 1)
+        )
+    elif editing.color_enhance:
         graph = "[0:v]eq=contrast=1.025:saturation=1.06:brightness=0.003[graded];" + graph.replace(
             "[0:v]", "[graded]", 1
         )
     # The delivery is always 30 FPS. Drop surplus frames before scaling/blur/effects.
     graph = "[0:v]fps=30[timed];" + graph.replace("[0:v]", "[timed]", 1)
-    if editing.vignette == "soft":
+    vignette = "setsar=1,vignette=angle=PI/4.5:aspect=9/16:eval=init:dither=0"
+    # No film grain: measured 2.6-7x larger files, and platforms re-encode it away.
+    if cinematic or editing.vignette == "soft":
         # One static lens map per render; keep captions/logos crisp above the effect.
-        graph += "[layout]setsar=1,vignette=angle=PI/4.5:aspect=9/16:eval=init:dither=0[finished];"
+        graph += f"[layout]{vignette}[finished];"
     else:
         graph += "[layout]null[finished];"
+    # Short fades in/out of black over the finished frame, captions included.
+    finish = (
+        f"fade=t=in:st=0:d=0.2,fade=t=out:st={max(0, length - 0.3):.3f}:d=0.3,format=yuv420p"
+        if cinematic
+        else "format=yuv420p"
+    )
+    if cinematic:
+        audio_filter += f",afade=t=in:st=0:d=0.15,afade=t=out:st={max(0, length - 0.3):.3f}:d=0.3"
     if rules.get("logo_sha256"):
         # Bounded size keeps the logo out of the caption area whatever its aspect ratio.
         graph += (
             "[1:v]scale=260:150:force_original_aspect_ratio=decrease,format=rgba,"
             "colorchannelmixer=aa=0.92[logo];"
             "[finished]setsar=1,subtitles=filename=captions.ass[text];"
-            f"[text][logo]{logo_overlay(rules.get('logo_position', 'top_left'))},format=yuv420p[out]"
+            f"[text][logo]{logo_overlay(rules.get('logo_position', 'top_left'))},{finish}[out]"
         )
     else:
-        graph += "[finished]setsar=1,subtitles=filename=captions.ass,format=yuv420p[out]"
+        graph += f"[finished]setsar=1,subtitles=filename=captions.ass,{finish}[out]"
     video_options = (
         ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"]
         if encoder == "h264_nvenc"
@@ -651,6 +873,7 @@ def render(
     return {
         **validate_output(destination, length, rules.get("min_seconds", 20), rules.get("max_seconds", 60)),
         "layout": layout,
+        **({"camera": {**camera, "source": camera_source}} if camera else {}),
         "encoder": encoder,
         "audio": audio_report,
         "editing": editing.render_options(),

@@ -10,7 +10,7 @@ from pathlib import Path
 from boti.ai import select_candidates
 from boti.db import Store, encode, uid
 from boti.editing import boundary_evidence, refine_boundaries
-from boti.media import audio_slice, cut_segment, duration, extract_audio, make_proxy
+from boti.media import audio_slice, cut_remote, cut_segment, duration, extract_audio, make_proxy
 from boti.models import within
 from boti.resources import MemoryGate
 from boti.rules import (
@@ -25,7 +25,13 @@ from boti.rules import (
     spoken_text,
 )
 from boti.sources import ADAPTERS, file_identity, inbox_file, validate_info
-from boti.storage_budget import ingest_reserve, postprocess_reserve, source_bytes
+from boti.storage_budget import (
+    ingest_reserve,
+    lean_download,
+    postprocess_reserve,
+    queued_reserve,
+    source_bytes,
+)
 
 log = logging.getLogger(__name__)
 
@@ -41,8 +47,18 @@ class Pipeline:
         self._renders_left = 4
         self._last_pressure_cleanup = 0
         self._memory_gate = MemoryGate()
+        # Lean jobs cut clips straight from the provider: cached stream URLs and per-clip retry backoff.
+        self._streams: dict[str, tuple[float, list[dict]]] = {}
+        self._section_failures: dict[str, tuple[int, float]] = {}
         # A previous coordinator process may have stopped between durable stages.
         store.execute("UPDATE jobs SET status='queued' WHERE status='downloading'")
+
+    def lean(self, job) -> bool:
+        return lean_download(self.store.settings(), job)
+
+    def ingest_need(self, job) -> int:
+        directory = self.store.config.root / "media" / job["id"]
+        return queued_reserve(json.loads(job["metadata"]), directory, self.lean(job))
 
     def tick(self):
         self.store.reap()
@@ -69,11 +85,7 @@ class Pipeline:
         for candidate in self.store.all("SELECT * FROM jobs WHERE status='queued' ORDER BY created"):
             if candidate["run_mode"] == "trial" and not readiness(self.store)["ready"]:
                 continue
-            if not self.has_space(
-                ingest_reserve(
-                    json.loads(candidate["metadata"]), self.store.config.root / "media" / candidate["id"]
-                )
-            ):
+            if not self.has_space(self.ingest_need(candidate)):
                 # A long VOD waiting for disk must not block a smaller queued recording.
                 continue
             queued = candidate
@@ -193,8 +205,13 @@ class Pipeline:
                     raise DownloadPaused(pause_reason)
 
             adapter = ADAPTERS[job.get("provider", "twitch")]
+            lean = self.lean(job)
+            if bool(json.loads(job["metadata"]).get("lean")) != lean:
+                # Partial fragments of the other quality cannot be resumed into this format.
+                for partial in directory.glob("source.*"):
+                    partial.unlink(missing_ok=True)
             options = {
-                "format": adapter.format,
+                "format": adapter.lean_format if lean else adapter.format,
                 "merge_output_format": "mp4",
                 "outtmpl": str(directory / "source.%(ext)s"),
                 "noplaylist": True,
@@ -245,11 +262,12 @@ class Pipeline:
                 reserve_bytes = int(float(info.get("duration") or 0) * 90000)
                 estimate = source_bytes(info)
                 self.store.execute(
-                    "UPDATE jobs SET title=?,metadata=json_set(metadata,'$.reserve_bytes',?,'$.download_estimated_bytes',?),updated=? WHERE id=?",
+                    "UPDATE jobs SET title=?,metadata=json_set(metadata,'$.reserve_bytes',?,'$.download_estimated_bytes',?,'$.lean',json(?)),updated=? WHERE id=?",
                     (
                         str(info.get("title") or job["video_id"])[:500],
                         reserve_bytes,
                         estimate,
+                        "true" if lean else "false",
                         time.time(),
                         job["id"],
                     ),
@@ -290,6 +308,9 @@ class Pipeline:
                     if info.get(key)
                 ],
             }
+            if lean:
+                # Renders fetch each clip's section in full quality straight from the provider.
+                metadata["lean"] = True
         elif not source.is_relative_to(directory):
             destination = directory / f"source{source.suffix.lower()}"
             temp = destination.with_name(destination.name + ".part")
@@ -598,6 +619,57 @@ class Pipeline:
                 group["n"] += 1
             db.execute("UPDATE jobs SET stage='render',updated=? WHERE id=?", (time.time(), job["id"]))
 
+    def provider_streams(self, job) -> list[dict]:
+        """Full-quality stream URLs for a lean job, cached briefly because they carry expiring tokens."""
+        cached = self._streams.get(job["id"])
+        if cached and time.monotonic() - cached[0] < 1200:
+            return cached[1]
+        from yt_dlp import YoutubeDL
+
+        adapter = ADAPTERS[job["provider"]]
+        options = {
+            "format": adapter.format,
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "socket_timeout": 30,
+            "extractor_retries": 2,
+        }
+        with YoutubeDL(options) as ydl:
+            info = ydl.extract_info(job["url"], download=False, ie_key=adapter.extractor)
+        streams = [
+            {"url": item["url"], "http_headers": item.get("http_headers") or {}}
+            for item in info.get("requested_formats") or [info]
+        ]
+        self._streams[job["id"]] = (time.monotonic(), streams)
+        return streams
+
+    def cut_section(self, job, clip, target) -> bool:
+        """Fetch one clip's section in full quality from the provider, backing off when that fails."""
+        failures, retry_at = self._section_failures.get(clip["id"], (0, 0.0))
+        if time.monotonic() < retry_at:
+            return False
+        try:
+            cut_remote(self.provider_streams(job), target, clip["start"], clip["end"] - clip["start"])
+        except Exception as exc:  # Expired URL, network drop, provider removal, ffmpeg or timeout.
+            self._streams.pop(job["id"], None)
+            failures += 1
+            log.warning("Section %s from provider failed (%s): %s", clip["id"], failures, exc)
+            if failures < 5:
+                self._section_failures[clip["id"]] = (failures, time.monotonic() + 300 * failures)
+                return False
+            self._section_failures.pop(clip["id"], None)
+            reason = f"Pjesa 1080p nuk u mor nga {job['provider']} pas {failures} provash: {str(exc)[:300]}"
+            self.store.execute(
+                """UPDATE clips SET status='technical_failed',quality_reason=?,updated=?
+                WHERE id=? AND status='preparing'""",
+                (reason, time.time(), clip["id"]),
+            )
+            self.store.event(f"Klipi {clip['id']}: {reason}", "warning", job["id"])
+            return False
+        self._section_failures.pop(clip["id"], None)
+        return True
+
     def prepare_renders(self, job, source):
         if self.memory_held():
             return
@@ -629,7 +701,10 @@ class Pipeline:
                 / f"segment-{clip['id']}-v{clip['current_version']}.mp4"
             )
             if not target.exists():
-                cut_segment(source, target, clip["start"], clip["end"] - clip["start"])
+                if not source_meta.get("lean"):
+                    cut_segment(source, target, clip["start"], clip["end"] - clip["start"])
+                elif not self.cut_section(job, clip, target):
+                    return  # Provider trouble: leave the other clips for the next round.
             asset = self.store.add_asset(job["id"], target)
             group = self.store.one("SELECT * FROM groups WHERE id=?", (clip["group_id"],))
             clip_metadata = json.loads(clip["metadata"])

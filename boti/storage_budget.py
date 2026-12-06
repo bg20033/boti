@@ -37,6 +37,23 @@ def postprocess_reserve(metadata, directory):
     return max(metadata.get("download_estimated_bytes", 0), downloaded_source_bytes(directory))
 
 
+def lean_download(settings, job):
+    """Kick/Twitch/YouTube jobs download a 360p analysis copy; clips are fetched in 1080p later."""
+    return bool(
+        settings.lean_download
+        and job.get("provider") in {"kick", "twitch", "youtube"}
+        and job.get("run_mode") != "trial"
+    )
+
+
+def queued_reserve(metadata, directory, lean):
+    if lean and not metadata.get("lean"):
+        # The estimate and any partial file belong to the full-quality download, which the light
+        # copy replaces; its real size is measured again on probe.
+        return metadata.get("reserve_bytes", 0)
+    return ingest_reserve(metadata, directory)
+
+
 def ingest_reserve(metadata, directory):
     estimate = metadata.get("download_estimated_bytes", 0)
     downloaded = downloaded_source_bytes(directory)

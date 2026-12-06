@@ -404,58 +404,34 @@ class Store:
             ).fetchone():
                 return None
             workers = db.execute("SELECT id,capabilities,hardware,last_seen,paused FROM workers").fetchall()
-            legacy = eligible_capabilities(
-                workers,
-                settings.analysis_worker_id,
-                now,
-                quality_worker_id=settings.quality_worker_id,
-                quality_parallel_workers=settings.quality_parallel_workers,
-                memory_min_available_gb=settings.memory_min_available_gb,
-                memory_max_percent=settings.memory_max_percent,
-            )[worker_id]
-            modern = eligible_capabilities(
-                workers,
-                settings.analysis_worker_id,
-                now,
-                render_revision=1,
-                quality_worker_id=settings.quality_worker_id,
-                quality_parallel_workers=settings.quality_parallel_workers,
-                memory_min_available_gb=settings.memory_min_available_gb,
-                memory_max_percent=settings.memory_max_percent,
-            )[worker_id]
-            titled = eligible_capabilities(
-                workers,
-                settings.analysis_worker_id,
-                now,
-                render_revision=2,
-                quality_worker_id=settings.quality_worker_id,
-                quality_parallel_workers=settings.quality_parallel_workers,
-                memory_min_available_gb=settings.memory_min_available_gb,
-                memory_max_percent=settings.memory_max_percent,
-            )[worker_id]
-            polished = eligible_capabilities(
-                workers,
-                settings.analysis_worker_id,
-                now,
-                render_revision=3,
-                quality_worker_id=settings.quality_worker_id,
-                quality_parallel_workers=settings.quality_parallel_workers,
-                memory_min_available_gb=settings.memory_min_available_gb,
-                memory_max_percent=settings.memory_max_percent,
-            )[worker_id]
-            capabilities = sorted(legacy | modern | titled | polished)
+            from boti.styles import RENDER_REVISION
+
+            # Capabilities per render revision: a worker only renders the styles it reports.
+            by_revision = [
+                eligible_capabilities(
+                    workers,
+                    settings.analysis_worker_id,
+                    now,
+                    render_revision=revision,
+                    quality_worker_id=settings.quality_worker_id,
+                    quality_parallel_workers=settings.quality_parallel_workers,
+                    memory_min_available_gb=settings.memory_min_available_gb,
+                    memory_max_percent=settings.memory_max_percent,
+                )[worker_id]
+                for revision in range(RENDER_REVISION + 1)
+            ]
+            capabilities = sorted(set().union(*by_revision))
             if not capabilities:
                 return None
             marks = ",".join("?" for _ in capabilities)
+            revisions = " OR ".join(
+                "(coalesce(json_extract(t.payload,'$.render_revision'),0)=? AND ?)" for _ in by_revision
+            )
             row = db.execute(
                 f"""SELECT t.* FROM tasks t JOIN jobs j ON j.id=t.job_id
                 WHERE t.status='queued' AND t.not_before<=? AND t.attempts<3
                 AND j.status='processing' AND t.kind IN ({marks})
-                AND (t.kind!='render' OR
-                    (coalesce(json_extract(t.payload,'$.render_revision'),0)=0 AND ?) OR
-                    (coalesce(json_extract(t.payload,'$.render_revision'),0)=1 AND ?) OR
-                    (coalesce(json_extract(t.payload,'$.render_revision'),0)=2 AND ?) OR
-                    (coalesce(json_extract(t.payload,'$.render_revision'),0)=3 AND ?))
+                AND (t.kind!='render' OR {revisions})
                 ORDER BY CASE WHEN t.created<? THEN 0 ELSE 1 END,
                 CASE WHEN t.created<? THEN t.created ELSE 0 END,
                 CASE t.kind WHEN 'quality' THEN -1 WHEN 'repair' THEN -1 WHEN 'render' THEN 0 WHEN 'analyze' THEN 1 ELSE 2 END,
@@ -463,10 +439,11 @@ class Store:
                 (
                     now,
                     *capabilities,
-                    "render" in legacy,
-                    "render" in modern,
-                    "render" in titled,
-                    "render" in polished,
+                    *(
+                        value
+                        for revision, caps in enumerate(by_revision)
+                        for value in (revision, "render" in caps)
+                    ),
                     now - 1800,
                     now - 1800,
                     worker_id,

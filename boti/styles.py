@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from boti.editing import clean_text
 
-RENDER_REVISION = 3
+RENDER_REVISION = 4
 V1_FIELDS = {
     "caption_color",
     "caption_size",
@@ -42,6 +42,8 @@ class EditStyle(BaseModel):
     title_appearance: Literal["box", "outline"] = "box"
     title_seconds: int = Field(default=4, ge=1, le=15)
     title_full: bool = False
+    # Film grade, vignette and short fades. Revision 4 workers only.
+    look: Literal["standard", "cinematic"] = "standard"
 
     @field_validator("title_text")
     @classmethod
@@ -49,18 +51,25 @@ class EditStyle(BaseModel):
         return clean_text(value)
 
     def render_options(self):
-        # v0.10 workers reject unknown style fields, even when those options are off.
-        if self.required_revision >= 3:
+        # Older workers reject unknown style fields, even when those options are off.
+        if self.required_revision >= 4:
             return self.model_dump()
+        if self.required_revision >= 3:
+            return self.model_dump(include=V3_FIELDS)
         return self.model_dump(include=V2_FIELDS if self.title_enabled else V1_FIELDS)
 
     @property
     def required_revision(self):
+        if self.look != "standard":
+            return 4
         if self.vignette != "off" or self.background_dim:
             return 3
         if self.title_enabled:
             return 2
         return 1 if self.model_dump(include=V1_FIELDS) != EditStyle().model_dump(include=V1_FIELDS) else 0
+
+
+V3_FIELDS = set(EditStyle.model_fields) - {"look"}
 
 
 def render_revision(payload):

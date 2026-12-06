@@ -136,7 +136,8 @@ class GroupUpdate(BaseModel):
 
 
 class SourceProfile(BaseModel):
-    mode: str = Field(default="auto", pattern="^(auto|talk|gaming)$")
+    # fit: never split out the webcam, always the whole screen.
+    mode: str = Field(default="auto", pattern="^(auto|talk|gaming|fit)$")
     camera: Box | None = None
     language: str | None = Field(default=None, pattern=r"^[a-z]{2,3}$")
     vocabulary: str = Field(default="", max_length=500)

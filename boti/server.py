@@ -872,6 +872,12 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
             )
         return {"ok": True}
 
+    @app.get("/api/diagnosis", dependencies=[Depends(admin)])
+    def diagnosis():
+        from boti.diagnosis import diagnose
+
+        return diagnose(store)
+
     @app.get("/api/doctor", dependencies=[Depends(admin)])
     def doctor():
         return {

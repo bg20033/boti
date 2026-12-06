@@ -48,6 +48,10 @@ def test_caption_text_cannot_inject_ass_commands(tmp_path):
 def test_real_video_end_to_end_with_worker_api_and_tiktok_export(
     client, store, worker_headers, tmp_path, layout, monkeypatch, admin_headers
 ):
+    # This exercises the full local-source path; lean provider sections are covered in test_lean.
+    settings = store.settings()
+    settings.lean_download = False
+    store.save_settings(settings)
     if layout == "gaming":
         store.execute(
             "INSERT INTO sources VALUES (?,?)",

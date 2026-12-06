@@ -18,6 +18,8 @@ class TwitchVOD:
     pattern = re.compile(r"/videos/(?P<id>\d+)/?")
     extractor = "TwitchVod"
     format = "best[height<=1080]/best"
+    # Light copy for transcription and visual analysis (analysis proxies are 640 px wide anyway).
+    lean_format = "best[height<=360]/worst"
 
     @staticmethod
     def canonical(match):
@@ -32,6 +34,7 @@ class KickVOD:
     )
     extractor = "KickVOD"
     format = "best[height<=1080]/best"
+    lean_format = "best[height<=360]/worst"
 
     @staticmethod
     def canonical(match):
@@ -50,6 +53,7 @@ class YouTubeVideo:
         "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/"
         "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
     )
+    lean_format = "bestvideo[height<=360][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=360]/worst"
 
     @staticmethod
     def canonical(match):

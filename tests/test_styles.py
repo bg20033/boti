@@ -117,6 +117,72 @@ def test_new_render_requires_worker_to_report_requested_style(style_queue, clien
     )
 
 
+def test_cinematic_look_needs_revision_4_and_older_workers_never_see_the_field():
+    assert EditStyle(look="cinematic").required_revision == 4
+    assert EditStyle(look="cinematic").render_options()["look"] == "cinematic"
+    # A 0.16 worker (revision 3) validates with extra="forbid": "look" must not reach it.
+    assert "look" not in EditStyle(vignette="soft").render_options()
+    assert "vignette" in EditStyle(vignette="soft").render_options()
+    with pytest.raises(ValueError):
+        EditStyle(look="cinematic;movie=private-file")
+
+
+def test_cinematic_render_waits_for_a_revision_4_worker(style_queue):
+    store, job = style_queue
+    store.heartbeat("pc-2", ["render"], {"render_revision": 3})
+    task = store.add_task(job, "render", "film", {"editing": {"look": "cinematic"}})
+    assert (
+        json.loads(store.one("SELECT payload FROM tasks WHERE id=?", (task,))["payload"])["render_revision"]
+        == 4
+    )
+    assert store.claim("pc-1") is None and store.claim("pc-2") is None
+    store.heartbeat("pc-2", ["render"], {"render_revision": 4})
+    assert store.claim("pc-2")["id"] == task
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg not installed")
+def test_cinematic_render_fades_from_black_and_keeps_format(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "source.mp4"
+    run(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=0xc0c0c0:s=320x180:r=30",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+            "-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(source),
+        ]
+    )  # fmt: skip
+    style = EditStyle(look="cinematic").render_options()
+    payload = {"start": 0, "end": 6, "editing": style, "rules": {"min_seconds": 5, "max_seconds": 20}}
+    destination = tmp_path / "output.mp4"
+    result = render(source, destination, payload)
+    assert result["editing"]["look"] == "cinematic"
+    assert result["width"] == 1080 and result["height"] == 1920
+
+    def brightness(second):
+        frame = tmp_path / f"frame-{second}.png"
+        run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-ss",
+                str(second),
+                "-i",
+                str(destination),
+                "-frames:v",
+                "1",
+                str(frame),
+            ]
+        )
+        with Image.open(frame).convert("L") as image:
+            return image.getpixel((540, 960))
+
+    assert brightness(0) < 40 < brightness(3)
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg not installed")
 def test_actual_render_has_animated_progress_and_decodable_captions(tmp_path):
     from PIL import Image

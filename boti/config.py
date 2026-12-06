@@ -46,6 +46,9 @@ class Settings(BaseModel):
     max_active_jobs: int = Field(default=2, ge=1, le=20)
     max_prepared_tasks: int = Field(default=8, ge=1, le=100)
     download_fragments: int = Field(default=4, ge=1, le=16)
+    # Kick/Twitch/YouTube: download a 360p copy for transcription and analysis, then only the
+    # selected clips in full quality straight from the provider.
+    lean_download: bool = True
     caption_style: str = Field(default="highlight", pattern="^(highlight|plain)$")
     analysis_worker_id: str | None = Field(default=None, min_length=1, max_length=100)
     quality_worker_id: str | None = Field(default=None, min_length=1, max_length=100)

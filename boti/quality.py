@@ -242,6 +242,8 @@ def check_rendered(ai, path, payload, work, config=None):
                 "starting at zero. The clip metadata start/end are source-video offsets, not caption offsets. "
                 "Caption word timing is measured against the full final audio by caption_alignment; still images "
                 "cannot establish audio synchronization. Review the visual readability and obstruction of captions. "
+                "A layout with the streamer's webcam on top and a crop of the screen below is intentional; "
+                "choose the layout repair only if that top part shows no person or the screen part is unreadable. "
                 "Image 1 is the full-frame composition sheet. Image 2, when present, contains enlarged crops of "
                 "the actual burned-in captions, with its OWN timestamps listed in caption_closeups. Read crops "
                 "left to right then top to bottom. Use these closeups to assess caption wording/readability. "
