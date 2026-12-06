@@ -257,6 +257,8 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
         request.session.clear()
         return {"ok": True}
 
+    stats_cache = {"at": 0.0, "value": None}
+
     @app.get("/api/snapshot", dependencies=[Depends(admin)])
     def snapshot():
         result = store.snapshot()
@@ -307,6 +309,11 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
         from boti.capacity import estimate
 
         result["capacity"] = estimate(store)
+        if time.time() - stats_cache["at"] > 20:
+            from boti.stats import dashboard_stats
+
+            stats_cache.update(at=time.time(), value=dashboard_stats(store))
+        result["stats"] = stats_cache["value"]
         return result
 
     @app.put("/api/settings", dependencies=[Depends(admin)])
@@ -906,14 +913,20 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    def asset_link(match):
+        # Content-stamped links: every changed static file reaches browsers at once.
+        path = STATIC / match[2]
+        try:
+            stamp = path.stat()
+            version = f"{__version__}-{int(stamp.st_mtime)}-{stamp.st_size}"
+        except OSError:
+            version = __version__
+        return f'{match[1]}{match[2]}?v={version}"'
+
     @app.get("/")
     def index():
         page = (STATIC / "index.html").read_text(encoding="utf-8")
-        page = re.sub(
-            r'((?:src|href)="/static/[^"]+)"',
-            lambda match: match[1].split("?")[0] + f'?v={__version__}"',
-            page,
-        )
+        page = re.sub(r'((?:src|href)="/static/)([^"?]+)(?:\?[^"]*)?"', asset_link, page)
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     return app

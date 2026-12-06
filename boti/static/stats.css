@@ -1,0 +1,52 @@
+/* Compact dashboard: denser KPI strip, hourly output, stage speed and per-channel yield. */
+#view-dashboard{padding-top:22px}
+#view-dashboard .heading{margin-bottom:16px}
+#view-dashboard .heading h1{font-size:clamp(22px,2.2vw,30px);margin-bottom:4px}
+#view-dashboard .section-title{margin:18px 0 10px}
+#view-dashboard .surface .section-title{margin:0 0 10px}
+.stats{grid-template-columns:repeat(8,minmax(0,1fr));gap:8px;margin:0 0 12px}
+.stat{padding:11px 13px;border-radius:9px}
+.stat span{font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat strong{font-size:24px;margin:4px 0 3px;letter-spacing:-.6px}
+.stat small{font-size:9.5px;line-height:1.35}
+.stat.accent{background:#f0f7e4;border-color:#cfe2b3!important}
+.stat.accent strong{color:#2f6b3f}
+.stat.warn{background:#fff6e8;border-color:#efdcb6!important}
+.pulse-grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:12px;margin-bottom:4px}
+.pulse-panel{padding:15px 17px;min-width:0}
+.pulse-panel h2{font-size:14px}
+.legend{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--muted)}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-left:6px}
+.legend i.ready,.hourly-chart i.ready{background:#4e8c64}
+.legend i.rejected,.hourly-chart i.rejected{background:#e3b3a5}
+.hourly-chart{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px;height:96px;align-items:end;padding:4px 0;border-bottom:1px solid var(--line)}
+.hourly-chart .hour{height:100%;display:flex;flex-direction:column-reverse;justify-content:flex-start;gap:1px;border-radius:3px;background:#f4f6f1}
+.hourly-chart .hour:hover{background:#e8ede3}
+.hourly-chart i{display:block;border-radius:2px;min-height:0}
+.hourly-axis{display:flex;justify-content:space-between;gap:8px;font:9.5px var(--mono);color:var(--muted);margin-top:5px}
+.stage-speed{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.stage-speed span{font-size:10.5px;padding:5px 8px;background:#f3f5ee;border-radius:6px;color:var(--muted)}
+.stage-speed b{color:var(--ink);font-weight:600;margin-right:6px}
+.stage-speed .bad{background:#fbece8}
+.channel-panel>.muted{margin:-4px 0 8px;font-size:11px}
+.channel-table{max-height:236px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+.channel-table table{min-width:560px;font-size:11px}
+.channel-table th{position:sticky;top:0;padding:7px 9px;font-size:8.5px;z-index:1}
+.channel-table td{padding:6px 9px}
+.channel-table td.num{text-align:right;font-variant-numeric:tabular-nums}
+.channel-table td a{font-weight:600;color:var(--ink)}
+.channel-table .badge{font-size:9px}
+.channel-table .text-button{font-size:10.5px}
+#view-dashboard .operations-panel{padding:16px 18px;margin:14px 0}
+#view-dashboard .diagnosis-panel{padding:16px 18px;margin:14px 0}
+#view-dashboard .worker-grid{gap:9px}
+#view-dashboard .production-metrics strong{font-size:24px}
+#view-dashboard .production-metrics article{padding:10px 12px}
+@media(max-width:1300px){.stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:1100px){.pulse-grid{grid-template-columns:1fr}}
+@media(max-width:760px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stat strong{font-size:22px}.hourly-chart{height:80px;gap:2px}.pulse-panel{padding:13px}}
+.channel-table td:nth-child(7),.channel-table td:nth-child(8){white-space:nowrap;color:var(--muted)}
+.diagnosis-more{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.diagnosis-more>summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--ink)}
+.diagnosis-more[open]>summary{margin-bottom:10px}
+#view-dashboard .diagnosis-panel>.muted{font-size:11px;margin:0 0 10px}

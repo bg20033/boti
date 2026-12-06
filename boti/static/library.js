@@ -172,7 +172,7 @@ function renderOverview(s) {
   const ready = (count.ready || 0), review = (count.checking || 0) + (count.correcting || 0) + (count.approved || 0);
   const pending = s.job_counts?.pending ?? 0;
   $("nav-clips").textContent = total;
-  $("stats").innerHTML = [[total,"Momente të gjetura","Të gjitha në bibliotekë"],[ready,"Klipe gati","Kaluan kontrollin e cilësisë"],[review,"Në kontroll","Kontrolli ose korrigjimi aktiv"],[pending,"Video në punë","Radha mbushet automatikisht"]].map(([number,label,note]) => `<div class="stat"><span>${label}</span><strong>${number.toLocaleString("de-DE")}</strong><small>${note}</small></div>`).join("");
+  if (typeof renderDashboardStats === "function") renderDashboardStats(s);
   renderWorkers(s); renderJobs(s);
   const feeds = (s.feeds || []).filter(feed => feed.data.enabled);
   const paused = s.settings.paused || s.disk.paused || s.memory?.paused;
