@@ -16,6 +16,7 @@ from boti.pipeline import Pipeline
 from boti.quality import repair_metadata
 from boti.rules import ClipRules, chunking, compliance, final_caption, parse_rules_text
 from boti.sources import inbox_file, vod_url
+from boti.styles import RENDER_REVISION
 
 RULES_TEXT = """Clip requirements
 - Clips must be 15-45 seconds long.
@@ -385,7 +386,9 @@ def test_local_file_is_cut_and_branded_by_campaign_rules(
         "group_ids": ["pc-1-g1"],
     }
     refused = client.post("/api/jobs", headers=admin_headers, json=request).json()["id"]
-    store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"])
+    store.heartbeat(
+        "pc-1", ["transcribe", "analyze", "render", "quality", "repair"], {"render_revision": RENDER_REVISION}
+    )
     pipeline = Pipeline(store)
     pipeline.ingest_next()
     failed = store.one("SELECT status,error FROM jobs WHERE id=?", (refused,))
@@ -504,9 +507,11 @@ def test_local_file_is_cut_and_branded_by_campaign_rules(
     frame = tmp_path / "frame.png"
     run(["ffmpeg", "-v", "error", "-y", "-ss", "5", "-i", str(output), "-frames:v", "1", str(frame)])
     with Image.open(frame) as image:
-        red, green, blue = image.convert("RGB").getpixel((60 + 130, 150 + 65))  # Centre of the logo box.
-        assert red > 180 and green < 70 and blue < 70
-        assert max(image.convert("RGB").getpixel((540, 60))) < 90  # Outside it the blurred source remains.
+        k = report["width"] / 1080  # Logo size and margins follow the export size.
+        assert image.size == (report["width"], report["height"]) == (720, 1280)
+        red, green, blue = image.convert("RGB").getpixel((round((60 + 130) * k), round((150 + 65) * k)))
+        assert red > 180 and green < 70 and blue < 70  # Centre of the logo box.
+        assert max(image.convert("RGB").getpixel((round(540 * k), round(60 * k)))) < 90  # Blurred source.
     upload = client.put(
         f"/api/worker/tasks/{task['id']}/output",
         content=output.read_bytes(),
@@ -519,7 +524,15 @@ def test_local_file_is_cut_and_branded_by_campaign_rules(
         },
     )
     assert upload.status_code == 200, upload.text
-    complete(task, {**upload.json(), "layout": report["layout"], "overlays": report["overlays"]})
+    complete(
+        task,
+        {
+            **upload.json(),
+            "layout": report["layout"],
+            "overlays": report["overlays"],
+            "editing": report["editing"],
+        },
+    )
     pipeline.advance()
 
     task = claim("quality")

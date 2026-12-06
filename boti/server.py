@@ -563,6 +563,8 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
                 raise HTTPException(422, "Kontrolli i integritetit dështoi")
             payload = json.loads(task["payload"])
             limits = payload.get("rules") or {}
+            from boti.video import output_size
+
             try:
                 quality = await asyncio.to_thread(
                     validate_output,
@@ -570,6 +572,7 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
                     payload["end"] - payload["start"],
                     limits.get("min_seconds", 20),
                     limits.get("max_seconds", 60),
+                    output_size(payload),
                 )
             except (ValueError, RuntimeError) as exc:
                 raise HTTPException(422, str(exc)) from exc

@@ -10,6 +10,7 @@ from boti.db import SCHEMA, Store, encode, uid
 from boti.pipeline import Pipeline
 from boti.quality import caption_alignment, repair_metadata
 from boti.sources import validate_info, vod_url
+from boti.styles import RENDER_REVISION
 
 KICK = "https://kick.com/deenthegreat/videos/01a1b7a3-f0e8-7254-aef0-2384158ccac2"
 
@@ -50,7 +51,7 @@ def automatic_job(store, monkeypatch, campaign=None):
         "boti.pipeline.cut_segment", lambda src, dest, start, length: dest.write_bytes(b"segment")
     )
     for i in range(1, 5):
-        store.heartbeat(f"pc-{i}", ["render", "quality", "repair"])
+        store.heartbeat(f"pc-{i}", ["render", "quality", "repair"], {"render_revision": RENDER_REVISION})
     return job, clip
 
 

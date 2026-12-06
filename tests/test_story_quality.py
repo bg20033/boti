@@ -25,7 +25,7 @@ def test_trailing_ellipsis_is_trimmed_to_a_complete_ending():
 def test_complete_ending_can_be_found_more_than_two_seconds_away():
     segments = [{"words": words((0.2, 1, "Setup."), (25, 28.5, "payoff!"))}]
     aligned = refine_boundaries({"start": 0, "end": 25}, segments, 40)
-    assert aligned["end"] == pytest.approx(28.62)
+    assert aligned["end"] == pytest.approx(28.85)
 
 
 def test_no_padding_or_fake_completion_when_recording_ends_mid_sentence():
@@ -104,7 +104,7 @@ def test_existing_clip_refinement_is_versioned_and_rebuilds_relative_captions(cl
     assert response.status_code == 200 and response.json() == {"version": 2, "changed": True}
     current = store.one("SELECT * FROM clips WHERE id=?", (clip,))
     result = json.loads(current["metadata"])
-    assert current["status"] == "preparing" and current["end"] == pytest.approx(26.12)
+    assert current["status"] == "preparing" and current["end"] == pytest.approx(26.35)
     assert result["segments"][0]["words"][-1]["end"] == pytest.approx(26 - current["start"])
     assert result["top_title_override"] == "My title" and result["editorial_evidence"]["passed"]
     old = store.one("SELECT metadata FROM clip_versions WHERE clip_id=? AND version=1", (clip,))

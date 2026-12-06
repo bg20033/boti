@@ -100,7 +100,7 @@ def test_title_edit_versions_and_requeues_for_quality_review(
     pipeline.prepare_renders(row, editable[2])
     task = store.one("SELECT payload FROM tasks WHERE job_id=? AND kind='render'", (job,))
     payload = json.loads(task["payload"])
-    assert payload["render_revision"] == 2 and payload["version"] == 2
+    assert payload["render_revision"] == 5 and payload["version"] == 2  # Sized 720p export.
     assert payload["top_title_override"] == "New title" and payload["editing"]["title_enabled"] is True
 
 

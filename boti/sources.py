@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from boti.video import DEFAULT_ANALYSIS_QUALITY, DEFAULT_SOURCE_QUALITY, analysis_selector, format_selector
+
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".mov", ".webm", ".m4v", ".ts", ".flv"}
 
 
@@ -17,9 +19,11 @@ class TwitchVOD:
     hosts = {"twitch.tv", "www.twitch.tv"}
     pattern = re.compile(r"/videos/(?P<id>\d+)/?")
     extractor = "TwitchVod"
-    format = "best[height<=1080]/best"
+    youtube = False
+    # Defaults only: the pipeline uses the heights configured in Settings.video (source_format).
+    format = format_selector(DEFAULT_SOURCE_QUALITY)
     # Light copy for transcription and visual analysis (analysis proxies are 640 px wide anyway).
-    lean_format = "best[height<=360]/worst"
+    lean_format = analysis_selector(DEFAULT_ANALYSIS_QUALITY)
 
     @staticmethod
     def canonical(match):
@@ -33,8 +37,9 @@ class KickVOD:
         r"/(?P<channel>[\w-]+)/videos/(?P<id>[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})/?", re.I
     )
     extractor = "KickVOD"
-    format = "best[height<=1080]/best"
-    lean_format = "best[height<=360]/worst"
+    youtube = False
+    format = format_selector(DEFAULT_SOURCE_QUALITY)
+    lean_format = analysis_selector(DEFAULT_ANALYSIS_QUALITY)
 
     @staticmethod
     def canonical(match):
@@ -48,12 +53,9 @@ class YouTubeVideo:
     hosts = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
     pattern = re.compile(r"/(?:watch|live/(?P<live>[\w-]{11})|(?P<short>[\w-]{11}))/?")
     extractor = "Youtube"
-    # H.264 + AAC first: no transcode before cutting. Separate streams are merged by FFmpeg.
-    format = (
-        "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/"
-        "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
-    )
-    lean_format = "bestvideo[height<=360][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=360]/worst"
+    youtube = True
+    format = format_selector(DEFAULT_SOURCE_QUALITY, youtube=True)
+    lean_format = analysis_selector(DEFAULT_ANALYSIS_QUALITY, youtube=True)
 
     @staticmethod
     def canonical(match):
@@ -61,6 +63,15 @@ class YouTubeVideo:
 
 
 ADAPTERS = {a.provider: a for a in (TwitchVOD, KickVOD, YouTubeVideo)}
+
+
+def source_format(adapter, video=None, lean: bool = False) -> str:
+    """yt-dlp format for a provider at the configured quality (Settings.video)."""
+    if video is None:
+        return adapter.lean_format if lean else adapter.format
+    if lean:
+        return analysis_selector(video.analysis_quality, adapter.youtube)
+    return format_selector(video.source_quality, adapter.youtube)
 
 
 def _youtube_id(parsed):

@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from boti.editing import clean_text
 
-RENDER_REVISION = 4
+# 5: export size from the payload ("output"), sharper scaling, cleaner voice audio.
+RENDER_REVISION = 5
 V1_FIELDS = {
     "caption_color",
     "caption_size",
@@ -73,9 +74,13 @@ V3_FIELDS = set(EditStyle.model_fields) - {"look"}
 
 
 def render_revision(payload):
+    from boti.video import SIZED_RENDER_REVISION
+
     return max(
         payload.get("render_revision", 0),
         EditStyle.model_validate(payload.get("editing") or {}).required_revision,
+        # Older workers ignore "output" and would always deliver 1080x1920.
+        SIZED_RENDER_REVISION if payload.get("output") else 0,
     )
 
 

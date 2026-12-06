@@ -8,6 +8,9 @@ import pytest
 from boti.ai import LocalAI, select_candidates
 from boti.media import captions_ass, loudness_filter, render, run, sha256
 from boti.pipeline import Pipeline, relative_segments
+from boti.styles import RENDER_REVISION
+
+CURRENT = {"render_revision": RENDER_REVISION}
 
 
 def test_overlap_dedup_and_relative_captions():
@@ -117,14 +120,14 @@ def test_real_video_end_to_end_with_worker_api_and_tiktok_export(
     monkeypatch.setattr("yt_dlp.YoutubeDL", Downloader)
     if layout == "gaming":
         store.execute("UPDATE sources SET id='kick:test' WHERE id='test'")
-    store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"])
+    store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"], CURRENT)
     pipeline = Pipeline(store)
     pipeline.ingest_next()
     assert len(downloads) == 1
 
     def claim():
         # A real worker heartbeats every 10 s; rendering on a busy PC can outlast the 30 s window.
-        store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"])
+        store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"], CURRENT)
         result = client.post("/api/worker/claim", headers=worker_headers["pc-1"])
         assert result.status_code == 200
         return result.json()["task"]
@@ -231,7 +234,10 @@ def test_real_video_end_to_end_with_worker_api_and_tiktok_export(
     from boti.archive import prune_cache, request_restore, retain
 
     archive_folder = tmp_path / "mint-archive"
-    complete(task, {**upload.json(), "archive": retain(output, archive_folder)})
+    complete(
+        task,
+        {**upload.json(), "editing": render_result["editing"], "archive": retain(output, archive_folder)},
+    )
     pipeline.advance()
     task = claim()
     assert task["kind"] == "quality"

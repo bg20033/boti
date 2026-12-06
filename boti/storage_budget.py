@@ -38,7 +38,7 @@ def postprocess_reserve(metadata, directory):
 
 
 def lean_download(settings, job):
-    """Kick/Twitch/YouTube jobs download a 360p analysis copy; clips are fetched in 1080p later."""
+    """Kick/Twitch/YouTube jobs download a 360p analysis copy; clips are fetched at Settings.video.source_quality later."""
     return bool(
         settings.lean_download
         and job.get("provider") in {"kick", "twitch", "youtube"}

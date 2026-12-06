@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet
 from pydantic import BaseModel, Field
 
 from boti.styles import EditStyle
+from boti.video import VideoQuality
 
 
 def private_write(path: Path, content: str | bytes) -> None:
@@ -54,6 +55,8 @@ class Settings(BaseModel):
     quality_worker_id: str | None = Field(default=None, min_length=1, max_length=100)
     quality_parallel_workers: int = Field(default=1, ge=1, le=4)
     editing: EditStyle = Field(default_factory=EditStyle)
+    # Source download and export resolutions, adjustable independently (see boti/video.py).
+    video: VideoQuality = Field(default_factory=VideoQuality)
 
 
 class Config:

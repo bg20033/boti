@@ -9,6 +9,7 @@ from boti.campaigns import publish_allowed
 from boti.db import Store, encode, uid
 from boti.pipeline import Pipeline
 from boti.rules import ClipRules
+from boti.styles import RENDER_REVISION
 from boti.trials import prepare_sample, report
 
 
@@ -71,7 +72,9 @@ def test_trial_queues_with_missing_workers_and_report_explains_why(client, store
     full, _ = store.create_job("https://twitch.tv/videos/999", "999", ["pc-1-g1"])
     pipeline.ingest_next()
     assert calls == [full]  # A waiting trial does not starve normal work.
-    store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"])
+    store.heartbeat(
+        "pc-1", ["transcribe", "analyze", "render", "quality", "repair"], {"render_revision": RENDER_REVISION}
+    )
     monkeypatch.setattr("boti.trials.shutil.which", lambda _: "/fake/binary")
     pipeline.ingest_next()
     assert calls[-1] == job
@@ -245,7 +248,9 @@ def test_local_trial_real_segment_through_worker_api_without_publication(
     )
     assert response.status_code == 200, response.text
     job = response.json()["id"]
-    store.heartbeat("pc-1", ["transcribe", "analyze", "render", "quality", "repair"])
+    store.heartbeat(
+        "pc-1", ["transcribe", "analyze", "render", "quality", "repair"], {"render_revision": RENDER_REVISION}
+    )
     pipeline = Pipeline(store)
     pipeline.ingest_next()
     row = store.one("SELECT * FROM jobs WHERE id=?", (job,))

@@ -30,8 +30,8 @@ def test_cuts_align_with_nearby_sentences_and_preserve_the_payoff():
         }
     ]
     clip = refine_boundaries({"start": 1.5, "end": 23.5}, segments, 40)
-    assert clip["start"] == pytest.approx(0.92)
-    assert clip["end"] == pytest.approx(24.12)
+    assert clip["start"] == pytest.approx(0.85)
+    assert clip["end"] == pytest.approx(24.35)
     assert 20 <= clip["end"] - clip["start"] <= 60
 
 

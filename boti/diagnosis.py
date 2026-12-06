@@ -236,9 +236,11 @@ def diagnose(store, now=None):
                     f"Më i vjetri pret {hours_text(oldest)}.",
                     f"Secili kërkon {gb(needs[0])}–{gb(needs[-1])} GB; main-i ka {gb(free)} GB të lira "
                     f"(pragu {settings.min_free_gb:g} GB).",
-                    "Shkarkimi i lehtë është aktiv: merret kopje 360p dhe klipet në 1080p direkt nga platforma."
+                    f"Shkarkimi i lehtë është aktiv: merret kopje {settings.video.analysis_quality}p dhe klipet në "
+                    f"{settings.video.source_quality}p direkt nga platforma."
                     if settings.lean_download
-                    else "VOD-et shkarkohen të plota në cilësi deri 1080p, edhe pse klipet përdorin vetëm disa minuta.",
+                    else f"VOD-et shkarkohen të plota në cilësi deri {settings.video.source_quality}p, edhe pse klipet "
+                    "përdorin vetëm disa minuta.",
                 ],
                 [
                     f"Liro ose shto disk: me {gb(needs[0] + floor - free) + 1:.0f} GB më shumë niset i pari.",
@@ -246,8 +248,8 @@ def diagnose(store, now=None):
                         []
                         if settings.lean_download
                         else [
-                            "Aktivizo “Shkarkim i lehtë” te Cilësimet: kopje 360p për analizë dhe vetëm klipet "
-                            "në 1080p (kursen rreth 90% të diskut dhe kohës së shkarkimit)."
+                            f"Aktivizo “Shkarkim i lehtë” te Cilësimet: kopje {settings.video.analysis_quality}p për analizë "
+                            f"dhe vetëm klipet në {settings.video.source_quality}p (kursen rreth 90% të diskut dhe kohës së shkarkimit)."
                         ]
                     ),
                     "Hiq nga radha VOD-et shumë të gjata që s'do nisen dot.",

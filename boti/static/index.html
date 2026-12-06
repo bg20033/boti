@@ -92,7 +92,10 @@
           <label>RAM i lirë minimal / GB<input id="setting-memory-free" type="number" min="0.25" max="128" step="0.25" value="2" required></label>
           <label>Ndalo punë të reja kur RAM arrin / %<input id="setting-memory-percent" type="number" min="50" max="99" value="90" required></label>
           <p class="muted">Punët aktive përfundojnë. PC-ja pret memorie për punë të reja dhe analiza mund të kalojë te workerat. Rinisja kërkon pak rezervë shtesë që ngarkesa të mos luhatet.</p>
-          <label class="checkbox-row"><input id="setting-lean-download" type="checkbox"> Shkarkim i lehtë: kopje 360p për analizë, 1080p vetëm për klipet</label><p class="muted">Një VOD 15-orësh zë rreth 4 GB në vend të 60 GB dhe shkarkohet shumë më shpejt. Klipet merren në cilësi të plotë direkt nga Kick/Twitch/YouTube kur renderohen.</p>
+          <label class="checkbox-row"><input id="setting-lean-download" type="checkbox"> Shkarkim i lehtë: kopje 360p për analizë, cilësia e burimit vetëm për klipet</label><p class="muted">Një VOD 15-orësh zë rreth 4 GB në vend të 60 GB dhe shkarkohet shumë më shpejt. Klipet merren në cilësinë e burimit direkt nga Kick/Twitch/YouTube kur renderohen.</p>
+          <label>Cilësia e burimit për klipet<select id="setting-source-quality"><option value="480">480p</option><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option></select></label>
+          <label>Rezolucioni i eksportit<select id="setting-output-resolution"><option value="720">720p (720×1280 vertikal)</option><option value="1080">1080p (1080×1920 vertikal)</option></select></label>
+          <p class="muted">Të dyja ndryshohen veç e veç. Asnjëherë nuk zmadhohet burimi përtej cilësisë që ka; proporcionet ruhen.</p>
           <label class="checkbox-row"><input id="setting-delete-source" type="checkbox"> Fshij videon burimore sapo të përfundojnë klipet</label>
           <p class="muted">Liron origjinalin, audion dhe segmentet e përkohshme pas përfundimit të punës. Klipet dhe versionet e tyre ruhen. Për rieditim nga origjinali duhet ta shtosh/shkarkosh videon sërish.</p>
           <p class="muted">Me një PC cilësie të zgjedhur, ky kufi lejon edhe workerat e tjerë të përditësuar të kontrollojnë klipe të ndryshme paralelisht. Main-i mbetet për analizë dhe mbulon cilësinë kur workerat mungojnë.</p>

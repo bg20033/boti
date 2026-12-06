@@ -42,20 +42,27 @@ def duration(path: Path) -> float:
 
 
 def validate_output(
-    path: Path, expected: float | None = None, min_length: float = 20, max_length: float = 60
+    path: Path,
+    expected: float | None = None,
+    min_length: float = 20,
+    max_length: float = 60,
+    size: tuple[int, int] | None = None,
 ) -> dict:
+    """size: the exact export size required; None accepts any configured export size."""
+    from boti.video import ALLOWED_OUTPUTS
+
     info = probe(path)
     video = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
     audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
     if not video or not audio:
         raise ValueError("Videoja duhet të ketë pamje dhe audio")
-    if (video["width"], video["height"], video["codec_name"], audio["codec_name"]) != (
-        1080,
-        1920,
+    allowed = {tuple(size)} if size else ALLOWED_OUTPUTS
+    if (video["width"], video["height"]) not in allowed or (video["codec_name"], audio["codec_name"]) != (
         "h264",
         "aac",
     ):
-        raise ValueError("Formati duhet të jetë 1080×1920 H.264/AAC")
+        wanted = " ose ".join(f"{w}×{h}" for w, h in sorted(allowed))
+        raise ValueError(f"Formati duhet të jetë {wanted} H.264/AAC")
     length = float(info["format"]["duration"])
     try:
         fps = float(Fraction(video.get("avg_frame_rate") or "0"))
@@ -70,7 +77,12 @@ def validate_output(
     ):
         raise ValueError("Kohëzgjatja e rezultatit nuk përputhet me segmentin")
     run(["ffmpeg", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"], timeout=300)
-    return {"duration": length, "width": 1080, "height": 1920, "size": path.stat().st_size}
+    return {
+        "duration": length,
+        "width": video["width"],
+        "height": video["height"],
+        "size": path.stat().st_size,
+    }
 
 
 def extract_audio(source: Path, destination: Path):
@@ -311,7 +323,8 @@ def _ass_time(seconds: float) -> str:
     return f"{cents // 360000}:{cents // 6000 % 60:02}:{cents // 100 % 60:02}.{cents % 100:02}"
 
 
-# Safe areas on a 1080×1920 canvas: platform buttons cover the far right and the bottom fifth.
+# Safe areas on the 1080×1920 design canvas (scaled to the export size): platform buttons cover
+# the far right and the bottom fifth.
 _ANCHOR = {"top_left": 7, "top": 8, "top_right": 9, "bottom_left": 1, "bottom": 2, "bottom_right": 3}
 _MARK_TOP, _MARK_BOTTOM, _MARK_SIDE = 150, 230, 60
 
@@ -331,6 +344,7 @@ def captions_ass(
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
+ScaledBorderAndShadow: yes
 WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
@@ -426,15 +440,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     destination.write_text("".join(lines), encoding="utf-8-sig")
 
 
-def logo_overlay(position: str) -> str:
-    x = {"left": str(_MARK_SIDE), "right": f"W-w-{_MARK_SIDE}"}.get(position.rsplit("_", 1)[-1], "(W-w)/2")
-    y = str(_MARK_TOP) if position.startswith("top") else f"H-h-{_MARK_BOTTOM}"
+def logo_overlay(position: str, k: float = 1.0) -> str:
+    """k: export width / 1080, so the logo keeps the same safe-area margins at every size."""
+    side, top, bottom = (round(value * k) for value in (_MARK_SIDE, _MARK_TOP, _MARK_BOTTOM))
+    x = {"left": str(side), "right": f"W-w-{side}"}.get(position.rsplit("_", 1)[-1], "(W-w)/2")
+    y = str(top) if position.startswith("top") else f"H-h-{bottom}"
     return f"overlay={x}:{y}"
 
 
-def loudness_filter(source: Path, length: float) -> tuple[str, dict]:
-    """Measure first, normalize second. Preserve dynamics when linear gain is feasible."""
-    target = "loudnorm=I=-16:TP=-1.5:LRA=11"
+# Rumble below the voice range goes, then a light, adaptive noise-floor reduction (6 dB, only
+# below -45 dB) that leaves voices, music and game sound untouched. Same length, no resampling.
+VOICE_CLEANUP = "highpass=f=70:poles=2,afftdn=nr=6:nf=-45:tn=1"
+
+
+def loudness_filter(source: Path, length: float, prefix: str = "") -> tuple[str, dict]:
+    """Measure first, normalize second. Preserve dynamics when linear gain is feasible.
+
+    prefix: filters applied before normalisation; measured together so the gain stays exact."""
+    target = (prefix + "," if prefix else "") + "loudnorm=I=-16:TP=-1.5:LRA=11"
     measurement = run(
         [
             "ffmpeg",
@@ -483,6 +506,7 @@ def loudness_filter(source: Path, length: float) -> tuple[str, dict]:
         "input_peak_db": values["input_tp"],
         "target_lufs": -16,
         "target_peak_db": -1.5,
+        **({"cleanup": prefix} if prefix else {}),
     }
 
 
@@ -719,7 +743,18 @@ def render(
     if rules.get("logo_sha256") and (logo is None or sha256(logo) != rules["logo_sha256"]):
         # Never deliver a campaign clip silently missing its required logo.
         raise ValueError("Logoja e fushatës mungon ose nuk përputhet me rregullat")
-    audio_filter, audio_report = loudness_filter(source, length)
+    from boti.video import bitrate_scale, output_size
+
+    # Export size from the central video settings (720x1280 by default). Layout constants below are
+    # designed on a 1080-wide canvas and scaled by k; captions use a fixed 1080x1920 ASS canvas that
+    # libass scales to the frame, so they look the same at every size.
+    out_w, out_h = output_size(payload)
+    k = out_w / 1080
+
+    def even(value):
+        return max(2, int(round(value / 2)) * 2)
+
+    audio_filter, audio_report = loudness_filter(source, length, VOICE_CLEANUP)
     info = probe(source)
     stream = next(s for s in info["streams"] if s["codec_type"] == "video")
     width, height = stream["width"], stream["height"]
@@ -742,10 +777,11 @@ def render(
         crop_x = min(int(width * box.x) // 2 * 2, (width - crop_w) // 2 * 2)
         crop_y = min(int(height * box.y) // 2 * 2, (height - crop_h) // 2 * 2)
         # Streamer on top at the webcam's own shape, the screen filling the rest: no empty bands.
-        cam_h = int(min(840, max(560, 1080 * crop_h / crop_w))) // 2 * 2
-        screen_h = 1920 - cam_h
-        view_w = min(width, int(height * 1080 / screen_h)) // 2 * 2
-        view_h = min(height, int(view_w * screen_h / 1080)) // 2 * 2
+        cam_design = int(min(840, max(560, 1080 * crop_h / crop_w))) // 2 * 2
+        cam_h = even(cam_design * k)
+        screen_h = out_h - cam_h
+        view_w = min(width, int(height * out_w / screen_h)) // 2 * 2
+        view_h = min(height, int(view_w * screen_h / out_w)) // 2 * 2
         view_x = (width - view_w) // 2
         if crop_x < view_x + view_w and view_x < crop_x + crop_w:
             # Keep the webcam out of the screen half instead of showing the streamer twice.
@@ -754,31 +790,36 @@ def render(
             else:
                 view_x = max(0, crop_x - view_w)
         view_x, view_y = view_x // 2 * 2, (height - view_h) // 4 * 2
+        seam = even(6 * k)
         graph = (
             f"[0:v]split=2[g][c];[c]crop={crop_w}:{crop_h}:{crop_x}:{crop_y},"
-            f"scale=1080:{cam_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"scale={out_w}:{cam_h}:force_original_aspect_ratio=increase:flags=lanczos,"
             # Faces sit in the upper part of a webcam: trim tall cams mostly from the bottom.
-            f"crop=1080:{cam_h}:(iw-ow)/2:(ih-oh)*0.3[c1];"
+            f"crop={out_w}:{cam_h}:(iw-ow)/2:(ih-oh)*0.3[c1];"
             f"[g]crop={view_w}:{view_h}:{view_x}:{view_y},"
-            f"scale=1080:{screen_h}:force_original_aspect_ratio=increase,crop=1080:{screen_h}[g1];"
-            f"[c1][g1]vstack=inputs=2,drawbox=x=0:y={cam_h - 3}:w=iw:h=6:color=black@0.6:t=fill[layout];"
+            f"scale={out_w}:{screen_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={out_w}:{screen_h}[g1];"
+            f"[c1][g1]vstack=inputs=2,drawbox=x=0:y={cam_h - seam // 2}:w=iw:h={seam}:color=black@0.6:t=fill[layout];"
         )
         layout = "camera_game"
-        # The headline sits across the seam, not over the streamer's face.
-        overlays["title_margin"] = cam_h - 40
+        # The headline sits across the seam, not over the streamer's face (ASS canvas units).
+        overlays["title_margin"] = cam_design - 40
     elif center is not None and width / height > 9 / 16:
         crop_width = int(height * 9 / 16) // 2 * 2
         left = int(max(0, min(width - crop_width, center * width - crop_width / 2))) // 2 * 2
-        graph = f"[0:v]crop={crop_width}:{height}:{left}:0,scale=1080:1920[layout];"
+        graph = f"[0:v]crop={crop_width}:{height}:{left}:0,scale={out_w}:{out_h}:flags=lanczos[layout];"
         layout = "speaker"
     else:
-        background = "boxblur=24:2" + (
+        # The blurred backdrop is built at a quarter of the size and enlarged: the same look as a
+        # full-size 24 px blur at a fraction of the cost (the blur used to dominate render time).
+        small_w, small_h = even(out_w / 4), even(out_h / 4)
+        background = f"boxblur={max(2, round(24 * small_w / 1080))}:2" + (
             ",eq=brightness=-0.045:saturation=0.9" if editing.background_dim else ""
         )
         graph = (
-            "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
-            f"crop=1080:1920,{background}[back];"
-            "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];"
+            f"[0:v]split=2[bg][fg];[bg]scale={small_w}:{small_h}:force_original_aspect_ratio=increase,"
+            f"crop={small_w}:{small_h},{background},scale={out_w}:{out_h}:flags=bicubic[back];"
+            f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos[front];"
             "[back][front]overlay=(W-w)/2:(H-h)/2[layout];"
         )
     captions_ass(
@@ -804,13 +845,16 @@ def render(
         )
     # The delivery is always 30 FPS. Drop surplus frames before scaling/blur/effects.
     graph = "[0:v]fps=30[timed];" + graph.replace("[0:v]", "[timed]", 1)
+    # Light luma-only sharpening restores the detail lost to scaling; chroma is left alone so
+    # edges never ring with colour. Captions/logos are drawn later and stay untouched.
+    sharpen = "unsharp=5:5:0.35:5:5:0"
     vignette = "setsar=1,vignette=angle=PI/4.5:aspect=9/16:eval=init:dither=0"
     # No film grain: measured 2.6-7x larger files, and platforms re-encode it away.
     if cinematic or editing.vignette == "soft":
         # One static lens map per render; keep captions/logos crisp above the effect.
-        graph += f"[layout]{vignette}[finished];"
+        graph += f"[layout]{sharpen},{vignette}[finished];"
     else:
-        graph += "[layout]null[finished];"
+        graph += f"[layout]{sharpen}[finished];"
     # Short fades in/out of black over the finished frame, captions included.
     finish = (
         f"fade=t=in:st=0:d=0.2,fade=t=out:st={max(0, length - 0.3):.3f}:d=0.3,format=yuv420p"
@@ -822,16 +866,22 @@ def render(
     if rules.get("logo_sha256"):
         # Bounded size keeps the logo out of the caption area whatever its aspect ratio.
         graph += (
-            "[1:v]scale=260:150:force_original_aspect_ratio=decrease,format=rgba,"
-            "colorchannelmixer=aa=0.92[logo];"
+            f"[1:v]scale={even(260 * k)}:{even(150 * k)}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            "format=rgba,colorchannelmixer=aa=0.92[logo];"
             "[finished]setsar=1,subtitles=filename=captions.ass[text];"
-            f"[text][logo]{logo_overlay(rules.get('logo_position', 'top_left'))},{finish}[out]"
+            f"[text][logo]{logo_overlay(rules.get('logo_position', 'top_left'), k)},{finish}[out]"
         )
     else:
         graph += f"[finished]setsar=1,subtitles=filename=captions.ass,{finish}[out]"
+    # Bitrate budgets follow the pixel count: 720x1280 needs ~44% of the 1080x1920 budget.
+    scale = bitrate_scale((out_w, out_h))
+
+    def rate(megabits):
+        return f"{max(1, round(megabits * scale, 1)):g}M"
+
     video_options = {
         "h264_nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
-        "h264_amf": ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak", "-b:v", "12M"],
+        "h264_amf": ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak", "-b:v", rate(9)],
     }.get(encoder, ["-c:v", "libx264", "-preset", "fast", "-crf", "20"])
     command = [
         "ffmpeg",
@@ -851,10 +901,12 @@ def render(
         "-t",
         str(length),
         *video_options,
+        "-profile:v",
+        "high",
         "-maxrate",
-        "20M",
+        rate(20),
         "-bufsize",
-        "40M",
+        rate(40),
         "-g",
         "60",
         "-af",
@@ -878,7 +930,13 @@ def render(
             return render(source, destination, payload, "libx264", logo)
         raise
     return {
-        **validate_output(destination, length, rules.get("min_seconds", 20), rules.get("max_seconds", 60)),
+        **validate_output(
+            destination,
+            length,
+            rules.get("min_seconds", 20),
+            rules.get("max_seconds", 60),
+            (out_w, out_h),
+        ),
         "layout": layout,
         **({"camera": {**camera, "source": camera_source}} if camera else {}),
         "encoder": encoder,

@@ -25,7 +25,7 @@ from boti.rules import (
     source_allowed,
     spoken_text,
 )
-from boti.sources import ADAPTERS, file_identity, inbox_file, validate_info
+from boti.sources import ADAPTERS, file_identity, inbox_file, source_format, validate_info
 from boti.storage_budget import (
     ingest_reserve,
     lean_download,
@@ -237,7 +237,7 @@ class Pipeline:
             for fragment in directory.glob("source.*-Frag*.part"):
                 fragment.unlink(missing_ok=True)
             options = {
-                "format": adapter.lean_format if lean else adapter.format,
+                "format": source_format(adapter, self.store.settings().video, lean),
                 "merge_output_format": "mp4",
                 "outtmpl": str(directory / "source.%(ext)s"),
                 "noplaylist": True,
@@ -660,7 +660,7 @@ class Pipeline:
             db.execute("UPDATE jobs SET stage='render',updated=? WHERE id=?", (time.time(), job["id"]))
 
     def provider_streams(self, job) -> list[dict]:
-        """Full-quality stream URLs for a lean job, cached briefly because they carry expiring tokens."""
+        """Clip-quality stream URLs for a lean job, cached briefly because they carry expiring tokens."""
         cached = self._streams.get(job["id"])
         if cached and time.monotonic() - cached[0] < 1200:
             return cached[1]
@@ -668,7 +668,7 @@ class Pipeline:
 
         adapter = ADAPTERS[job["provider"]]
         options = {
-            "format": adapter.format,
+            "format": source_format(adapter, self.store.settings().video),
             "noplaylist": True,
             "quiet": True,
             "no_warnings": True,
@@ -699,7 +699,9 @@ class Pipeline:
                 self._section_failures[clip["id"]] = (failures, time.monotonic() + 300 * failures)
                 return False
             self._section_failures.pop(clip["id"], None)
-            reason = f"Pjesa 1080p nuk u mor nga {job['provider']} pas {failures} provash: {str(exc)[:300]}"
+            reason = (
+                f"Pjesa e klipit nuk u mor nga {job['provider']} pas {failures} provash: {str(exc)[:300]}"
+            )
             self.store.execute(
                 """UPDATE clips SET status='technical_failed',quality_reason=?,updated=?
                 WHERE id=? AND status='preparing'""",
@@ -761,6 +763,8 @@ class Pipeline:
                 "caption_style": settings.caption_style,
                 "editing": editing.render_options(),
                 "render_revision": editing.required_revision,
+                # Export size from the central video settings; workers scale every layout to it.
+                "output": settings.video.output(),
             }
             inputs = [asset["id"]]
             if overlay_rules:

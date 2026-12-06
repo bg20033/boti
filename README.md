@@ -71,10 +71,15 @@ Editor me timeline, ndjekje automatike streamerësh dhe panel financiar mbeten f
 - Shkarkim i vetëm i VOD-it, transkriptim i shpërndarë, analizë lokale me tekst, energji audioje, ndryshime pamjeje dhe verifikim vizual të kandidatëve.
 - Whisper `medium`, Ollama `qwen3.5:4b`, kontroll cilësie 75/100, klipe 20–60s (ose kohëzgjatja e fushatës) dhe heqje e kandidatëve të mbivendosur.
 - Diagnoza e sistemit në panel: mat 7 ditët e fundit, tregon sa klipe gati në ditë kalojnë shkarkimin, PC-të, cilësinë dhe publikimin, cila fazë e kufizon gjithçka, dhe çdo pengesë me numra dhe hapat për rregullim (`GET /api/diagnosis`).
-- Render 1080×1920 H.264/AAC: titra, normalizim audioje, sfond i turbulluar, kornizim i folësit kur detektohet në mënyrë të qëndrueshme, ose kamerë sipër/ekran poshtë. Kamera e streamerit gjendet automatikisht (fytyra të qëndrueshme brenda një kutie me kufij të qartë); kur boti s'është i sigurt, mbetet pamja e plotë.
+- Render vertikal H.264/AAC në rezolucionin e konfiguruar (parazgjedhje 720×1280; 1080×1920 me një ndryshim): titra, normalizim audioje, sfond i turbulluar, kornizim i folësit kur detektohet në mënyrë të qëndrueshme, ose kamerë sipër/ekran poshtë. Kamera e streamerit gjendet automatikisht (fytyra të qëndrueshme brenda një kutie me kufij të qartë); kur boti s'është i sigurt, mbetet pamja e plotë.
 - Një detyrë e rëndë aktive për PC, heartbeat 10s, lease 120s, fencing për rezultate të vjetra, deri tri përpjekje, SQLite WAL dhe rikuperim pas restartimit.
 - Ngarkime YouTube të rifillueshme; kontejnerë Instagram të qëndrueshëm; status i veçantë për rezultate të paqarta që kërkojnë kontroll para riprovimit.
-- Shkarkim i lehtë (aktiv si parazgjedhje për Kick/Twitch/YouTube): VOD-i merret në 360p për transkriptim dhe analizë (një VOD 15-orësh zë rreth 4 GB në vend të 60 GB), ndërsa çdo klip i zgjedhur merret në 1080p direkt nga platforma kur renderohet. Nëse platforma s'e jep pjesën pas 5 provash me pritje, vetëm ai klip shënohet si dështim teknik. Mund të çaktivizohet te Cilësimet.
+- Shkarkim i lehtë (aktiv si parazgjedhje për Kick/Twitch/YouTube): VOD-i merret në 360p për transkriptim dhe analizë (një VOD 15-orësh zë rreth 4 GB në vend të 60 GB), ndërsa çdo klip i zgjedhur merret në cilësinë e burimit (parazgjedhje 720p) direkt nga platforma kur renderohet. Nëse platforma s'e jep pjesën pas 5 provash me pritje, vetëm ai klip shënohet si dështim teknik. Mund të çaktivizohet te Cilësimet.
+- Rezolucionet janë në një vend (`boti/video.py`, `Settings.video`), të ndryshueshme te Cilësimet ose me `PUT /api/settings`:
+  - `source_quality` (480/720/1080/1440): lartësia maksimale e burimit për klipet; asnjëherë nuk zmadhohet.
+  - `output_resolution` (720/1080): ana e shkurtër e eksportit; 720 jep 720×1280 vertikal.
+  - `analysis_quality` (parazgjedhje 360): kopja e lehtë vetëm për transkriptim/analizë.
+  Workerat e vjetër (renderues < 5) nuk marrin renderë me madhësi të re derisa të përditësohen.
 - Kufizim disku, pastrim me ruajtjen e videove në pritje, vlerësim i mostrës dhe raport kapaciteti 24-orësh.
 
 **1,000 klipe/ditë është synim, jo kapacitet i garantuar.** Shpejtësia varet nga CPU/GPU, orët e burimit, interneti dhe momentet që kalojnë përzgjedhjen. Pragu i cilësisë nuk ulet për të mbushur numrin. Rryma dhe pajisjet mbeten shpenzime.

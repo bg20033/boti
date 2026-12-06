@@ -8,6 +8,10 @@ import unicodedata
 
 SENTENCE_END = re.compile(r"[.!?…。！？][\"\'”’»)]*$")
 TRAILING_OFF = re.compile(r"(?:\.{2,}|…+)[\"\'”’»)]*$")
+# Breathing room around speech at a cut, never reaching into a neighbouring word. Whisper word
+# ends run early, and the 0.3 s audio fade-out of the cinematic look must land after the last
+# syllable, not on it.
+LEAD_IN, TAIL = 0.15, 0.35
 
 
 def sentence_finished(text: str) -> bool:
@@ -147,22 +151,22 @@ def refine_boundaries(
             previous = words[index - 1] if index else None
             following = words[index + 1] if index + 1 < len(words) else None
             if not previous or sentence_finished(previous["word"]) or word["start"] - previous["end"] >= 0.5:
-                starts.append(max(0, word["start"] - 0.08, previous["end"] if previous else 0))
+                starts.append(max(0, word["start"] - LEAD_IN, previous["end"] if previous else 0))
             if not TRAILING_OFF.search(word["word"].strip()) and (
                 not following or sentence_finished(word["word"]) or following["start"] - word["end"] >= 0.5
             ):
-                ends.append(min(length, word["end"] + 0.12, following["start"] if following else length))
+                ends.append(min(length, word["end"] + TAIL, following["start"] if following else length))
     else:
-        starts = [max(0, s["start"] - 0.08) for s in segments]
-        ends = [min(length, s["end"] + 0.12) for s in segments]
+        starts = [max(0, s["start"] - LEAD_IN) for s in segments]
+        ends = [min(length, s["end"] + TAIL) for s in segments]
     # If sentence alignment isn't possible, at least avoid cutting through a spoken word.
     start_inside = next((w for w in words if w["start"] < start < w["end"]), None)
     end_inside = next((w for w in words if w["start"] < end < w["end"]), None)
     near_starts = [s for s in starts if abs(s - start) <= 2]
     # A sentence/payoff can continue farther than two seconds. Never pad past the recording.
     near_ends = [e for e in ends if abs(e - end) <= 6]
-    near_starts.append(max(0, start_inside["start"] - 0.08) if start_inside else start)
-    near_ends.append(min(length, end_inside["end"] + 0.12) if end_inside else min(end, length))
+    near_starts.append(max(0, start_inside["start"] - LEAD_IN) if start_inside else start)
+    near_ends.append(min(length, end_inside["end"] + TAIL) if end_inside else min(end, length))
     choices = [
         (s, e)
         for s in near_starts
