@@ -14,7 +14,7 @@ import psutil
 from pydantic import BaseModel, Field, field_validator
 
 from boti import __version__
-from boti.ai import LocalAI, transcribe
+from boti.ai import LocalAI, release_whisper, transcribe
 from boti.media import available_encoder, dependencies, render, sha256
 from boti.resources import MemoryGate
 from boti.styles import RENDER_REVISION
@@ -35,6 +35,10 @@ class WorkerConfig(BaseModel):
     model: str = "qwen3.5:4b"
     whisper_device: str = Field(default="cpu", pattern="^(cpu|cuda)$")
     whisper_model: str = "medium"
+    # Parallel decoding of long source chunks; 0 keeps the sequential decoder.
+    whisper_batch_size: int = Field(default=8, ge=0, le=32)
+    # Keep Whisper loaded between tasks for this long; 0 frees it after every task.
+    whisper_keep_seconds: int = Field(default=300, ge=0, le=3600)
     encoder: str = Field(default="auto", pattern="^(auto|cpu)$")
     verify_tls: bool | str = True
     memory_min_available_gb: float = Field(default=2, ge=0.25, le=128)
@@ -222,6 +226,7 @@ class Worker:
                 self.config.whisper_device,
                 language=payload.get("language"),
                 vocabulary=payload.get("vocabulary", ""),
+                batch_size=self.config.whisper_batch_size,
             )
         if task["kind"] == "analyze":
             with httpx.Client(timeout=1200) as client:
@@ -270,6 +275,8 @@ class Worker:
                 await self.release_idle_ai()
             else:
                 self.ai_used = True
+            if task["kind"] == "analyze":
+                release_whisper()  # The vision model needs the RAM; analysis never uses Whisper.
             paths = await self.download_assets(task, directory)
             result = await asyncio.to_thread(self.process, task, paths, directory)
             if self.lost_lease:
@@ -365,8 +372,10 @@ class Worker:
                         min_gb=self.config.memory_min_available_gb, max_percent=self.config.memory_max_percent
                     )["memory_paused"]:
                         await self.release_idle_ai()
+                        release_whisper()
                         await asyncio.sleep(5)
                         continue
+                    release_whisper(self.config.whisper_keep_seconds)
                     response = await self.client.post("/api/worker/claim")
                     response.raise_for_status()
                     task = response.json().get("task")

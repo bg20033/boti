@@ -54,9 +54,13 @@ class Pipeline:
         settings = self.store.settings()
         if settings.paused or self.memory_held():
             return
-        active = self.store.one("SELECT count(*) n FROM jobs WHERE status IN ('processing','downloading')")[
-            "n"
-        ]
+        # A job already rendering/reviewing its clips no longer needs transcription or analysis. Letting
+        # the next VOD start keeps the funnel fed: workers claim finished-work stages first, so the new
+        # transcripts only use capacity that would otherwise sit idle.
+        active = self.store.one(
+            """SELECT count(*) n FROM jobs WHERE status='downloading'
+            OR (status='processing' AND stage NOT IN ('render','complete'))"""
+        )["n"]
         if active >= settings.max_active_jobs:
             return
         from boti.trials import readiness

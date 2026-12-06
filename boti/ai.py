@@ -5,6 +5,8 @@ import gc
 import json
 import logging
 import math
+import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -18,24 +20,71 @@ from boti.models import AnalysisResult, Candidate, Transcript, within
 log = logging.getLogger(__name__)
 
 
-def transcribe(path: Path, model_name="medium", device="cpu", language=None, vocabulary="") -> dict:
+_whisper_lock = threading.Lock()
+_whisper = {"key": None, "model": None, "users": 0, "last_used": 0.0}
+
+
+def _acquire_whisper(model_name, device):
+    """Load Whisper once per worker process; reloading it for every task costs seconds and RAM churn."""
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
         raise RuntimeError("Instalo agjentin me: uv sync --extra worker") from exc
-    model = WhisperModel(
-        model_name, device=device, compute_type="int8" if device == "cpu" else "int8_float16"
-    )
+    key = (WhisperModel, model_name, device)
+    with _whisper_lock:
+        if _whisper["key"] != key:
+            _whisper.update(key=None, model=None)
+            gc.collect()
+            _whisper["model"] = WhisperModel(
+                model_name, device=device, compute_type="int8" if device == "cpu" else "int8_float16"
+            )
+            _whisper["key"] = key
+        _whisper["users"] += 1
+        return _whisper["model"]
+
+
+def _release_use():
+    with _whisper_lock:
+        _whisper["users"] = max(0, _whisper["users"] - 1)
+        _whisper["last_used"] = time.monotonic()
+
+
+def release_whisper(idle_seconds: float = 0) -> bool:
+    """Free the cached model once it has been idle long enough. Never frees a model in use."""
+    with _whisper_lock:
+        if (
+            _whisper["model"] is None
+            or _whisper["users"]
+            or time.monotonic() - _whisper["last_used"] < idle_seconds
+        ):
+            return False
+        _whisper.update(key=None, model=None)
+    gc.collect()
+    return True
+
+
+def transcribe(
+    path: Path, model_name="medium", device="cpu", language=None, vocabulary="", batch_size=0
+) -> dict:
+    """batch_size > 0 decodes VAD chunks in parallel; meant for long source audio, not short final clips."""
+    model = _acquire_whisper(model_name, device)
     try:
-        segments, info = model.transcribe(
-            str(path),
-            beam_size=5,
-            vad_filter=True,
-            word_timestamps=True,
-            condition_on_previous_text=False,
-            language=language,
-            hotwords=vocabulary or None,
-        )
+        options = {
+            "beam_size": 5,
+            "vad_filter": True,
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+            "language": language,
+            "hotwords": vocabulary or None,
+        }
+        if batch_size > 0:
+            from faster_whisper import BatchedInferencePipeline
+
+            segments, info = BatchedInferencePipeline(model).transcribe(
+                str(path), batch_size=batch_size, **options
+            )
+        else:
+            segments, info = model.transcribe(str(path), **options)
         result = {
             "language": info.language,
             "segments": [
@@ -46,13 +95,47 @@ def transcribe(path: Path, model_name="medium", device="cpu", language=None, voc
                     "words": [{"start": w.start, "end": w.end, "word": w.word} for w in (s.words or [])],
                 }
                 for s in segments
-                if s.no_speech_prob < 0.8
+                if (getattr(s, "no_speech_prob", 0) or 0) < 0.8
             ],
         }
+        if batch_size > 0:
+            # Batched decoding returns ~30 s VAD windows; analysis needs sentence-level timestamps.
+            result["segments"] = split_segments(result["segments"])
         return Transcript.model_validate(result).model_dump()
     finally:
-        del model
-        gc.collect()
+        _release_use()
+
+
+def split_segments(segments: list[dict], longest: float = 12.0) -> list[dict]:
+    """Split long segments at sentence ends and pauses using word timing; text comes only from words."""
+    from boti.editing import sentence_finished
+
+    result = []
+    for segment in segments:
+        words = segment.get("words") or []
+        if not words:
+            result.append(segment)
+            continue
+        group = []
+        for index, word in enumerate(words):
+            group.append(word)
+            following = words[index + 1] if index + 1 < len(words) else None
+            if (
+                following is None
+                or sentence_finished(word["word"])
+                or following["start"] - word["end"] >= 0.5
+                or word["end"] - group[0]["start"] >= longest
+            ):
+                result.append(
+                    {
+                        "start": group[0]["start"],
+                        "end": group[-1]["end"],
+                        "text": "".join(w["word"] for w in group),
+                        "words": group,
+                    }
+                )
+                group = []
+    return result
 
 
 class LocalAI:

@@ -27,6 +27,62 @@ def record_phase(store, job_id, phase, **counts):
     )
 
 
+PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok", "x": "X"}
+
+
+def publishing_alerts(store, snapshot):
+    settings = snapshot["settings"]
+    alerts = []
+    for row in store.all(
+        """SELECT a.platform,a.error,g.name group_name,
+        (SELECT count(*) FROM publications p WHERE p.account_id=a.id AND p.status IN ('queued','processing')) waiting
+        FROM accounts a JOIN groups g ON g.id=a.group_id WHERE a.status='needs_attention' ORDER BY g.name"""
+    ):
+        alerts.append(
+            f"{PLATFORM_NAMES.get(row['platform'], row['platform'])} · {row['group_name']}: "
+            f"{(row['error'] or 'llogaria kërkon rilidhje')[:200]} — {row['waiting']} video presin."
+        )
+    if not settings["publishing_enabled"]:
+        return alerts
+    unconnected = store.all(
+        """SELECT p.platform,count(*) n FROM publications p JOIN accounts a ON a.id=p.account_id
+        WHERE p.status='queued' AND a.status NOT IN ('connected','needs_attention')
+        GROUP BY p.platform ORDER BY n DESC"""
+    )
+    if unconnected:
+        counts = ", ".join(
+            f"{PLATFORM_NAMES.get(r['platform'], r['platform'])} {r['n']}" for r in unconnected
+        )
+        alerts.append(f"Video që presin sepse llogaria nuk është lidhur: {counts}. Lidhi te Llogaritë.")
+    for row in store.all(
+        """SELECT a.platform,a.settings,g.name group_name,count(*) waiting FROM publications p
+        JOIN accounts a ON a.id=p.account_id JOIN groups g ON g.id=a.group_id
+        WHERE p.status='queued' AND a.status='connected' GROUP BY a.id ORDER BY waiting DESC"""
+    ):
+        per_day = json.loads(row["settings"]).get("daily_limit") or settings["posts_per_account_daily"]
+        days = math.ceil(row["waiting"] / max(1, per_day))
+        if days > 7:
+            alerts.append(
+                f"{PLATFORM_NAMES.get(row['platform'], row['platform'])} · {row['group_name']}: "
+                f"{row['waiting']} video në radhë me {per_day}/ditë ≈ {days} ditë. Lidh më shumë llogari."
+            )
+    return alerts
+
+
+def worker_version_alerts(snapshot):
+    from boti import __version__
+
+    stale = {}
+    for worker in snapshot["workers"]:
+        version = worker["hardware"].get("boti_version")
+        if version and version != __version__ and (worker["last_seen"] or 0) > time.time() - 60:
+            stale.setdefault(version, []).append(worker["id"])
+    return [
+        f"{', '.join(ids)} punojnë me versionin {version}; main-i është {__version__}. Përditësoji workerat."
+        for version, ids in sorted(stale.items())
+    ]
+
+
 def operations(store, snapshot):
     now, since = time.time(), time.time() - 86400
     tasks = store.all("""SELECT t.id,t.job_id,t.kind,t.task_key,t.worker_id,t.status,t.started,
@@ -86,7 +142,8 @@ def operations(store, snapshot):
         ORDER BY t.finished DESC LIMIT 12""",
         (since,),
     )
-    bottlenecks = []
+    # Broken publishing is invisible otherwise: posts are only deferred, so it is listed first.
+    bottlenecks = publishing_alerts(store, snapshot) + worker_version_alerts(snapshot)
     if snapshot["settings"]["paused"]:
         bottlenecks.append("Puna është pezulluar nga konfigurimi.")
     if snapshot["disk"]["paused"]:
@@ -125,7 +182,7 @@ def operations(store, snapshot):
         "sections_24h": sections,
         "rejection_reasons_24h": reasons,
         "activity": activity,
-        "bottlenecks": list(dict.fromkeys(bottlenecks))[:8],
+        "bottlenecks": list(dict.fromkeys(bottlenecks))[:10],
         "task_list_limited": len(tasks) == 200,
         "storage_requirements": storage,
     }

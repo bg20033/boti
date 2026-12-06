@@ -112,7 +112,10 @@ class Publisher:
             },
         )
         if response.status_code == 400:
-            raise Reconnect("Autorizimi i YouTube u revokua; lidhe përsëri kanalin")
+            raise Reconnect(
+                "Autorizimi i YouTube u revokua; lidhe përsëri kanalin. Nëse ndodh çdo 7 ditë, kalo "
+                "aplikacionin OAuth në Google Cloud nga 'Testing' në 'In production'."
+            )
         check(response)
         value = response.json()
         credentials.update(
@@ -222,9 +225,15 @@ class Publisher:
         except Deferred as exc:
             self.defer(publication["id"], str(exc), exc.seconds)
         except Reconnect as exc:
-            self.store.execute(
-                "UPDATE accounts SET status='needs_attention',error=? WHERE id=?", (str(exc), account["id"])
+            changed = self.store.execute(
+                "UPDATE accounts SET status='needs_attention',error=? WHERE id=? AND status!='needs_attention'",
+                (str(exc), account["id"]),
             )
+            if changed:
+                # Logged once per break: afterwards every post for this account is only deferred.
+                self.store.event(
+                    f"Publikimi në {publication['platform']} u ndal: {exc}", "error", clip["job_id"]
+                )
             self.defer(publication["id"], str(exc), 300)
         except Ambiguous as exc:
             self.store.execute(

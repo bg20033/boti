@@ -153,6 +153,11 @@ Konfigurimi përfshin:
 }
 ```
 
+Dy opsione shtesë për shpejtësinë e Whisper (vlerat fillestare punojnë pa ndryshim):
+
+- `whisper_batch_size` (fillimisht `8`): transkriptimi i segmenteve të gjata të VOD-it dekodohet paralelisht. `0` kthen dekodimin e vjetër një nga një. Titrat e klipit final dhe riparimet përdorin gjithmonë dekodimin e vjetër, që kohët e fjalëve të mbeten të sakta. Nëse RAM-i nuk mjafton, ule në `4`.
+- `whisper_keep_seconds` (fillimisht `300`): modeli mbetet i ngarkuar kaq sekonda pas detyrës së fundit, në vend që të ringarkohet për çdo detyrë. Lirohet menjëherë para analizës me AI dhe kur RAM-i është i ngarkuar. `0` e liron pas çdo detyre.
+
 Në një PC të dobët mund të caktosh vetëm `transcribe` ose `render`; analiza i kalon PC-së që ka modelin. Doctor raporton aftësitë e disponueshme dhe PC-ja merr vetëm ato detyra. Të paktën një PC duhet të mbështetë secilën nga tri fazat.
 
 Në Windows pa përdorues të kyçur, Ollama duhet të jetë duke punuar që analiza të vazhdojë. Mund të shtosh në Task Scheduler edhe `ollama serve` në nisje, nën të njëjtin përdorues që ka shkarkuar modelet. Mos nis dy shërbime Ollama në të njëjtin port.
@@ -180,7 +185,9 @@ uv run boti groups
 uv run boti connect-youtube --group pc-1-g1 --client-secrets oauth-client.json --privacy private
 ```
 
-Zgjidh kanalin e grupit në OAuth. Përsërite për grupet e tjera. Për publikim real rilidhe me `--privacy public` ose `unlisted`, sipas nevojës. Refresh token ruhet i enkriptuar dhe përdoret për rinovim. Autorizimet e revokuara kërkojnë rilidhje. Projekti OAuth në testing mund të ketë tokenë me jetë të kufizuar; për përdorim të vazhdueshëm plotëso kushtet e Google për aplikacionin tënd.
+Zgjidh kanalin e grupit në OAuth. Përsërite për grupet e tjera. Për publikim real rilidhe me `--privacy public` ose `unlisted`, sipas nevojës. Refresh token ruhet i enkriptuar dhe përdoret për rinovim. Autorizimet e revokuara kërkojnë rilidhje.
+
+> **Kujdes — skadimi pas 7 ditësh.** Kur aplikacioni OAuth është në statusin **Testing** (Google Cloud → APIs & Services → OAuth consent screen), Google e revokon refresh token-in pas 7 ditësh dhe publikimi ndalet me "Autorizimi i YouTube u revokua". Për publikim të vazhdueshëm kaloje aplikacionin në **In production** (*Publish app*) dhe pastaj rilidhe çdo kanal me `connect-youtube`. Google mund të kërkojë verifikim të aplikacionit për scope-in e ngarkimit; plotëso kushtet e tij. Llogaria e prekur shfaqet te paneli → Operimet, bashkë me numrin e videove që presin.
 
 Kuota fillestare në konfigurim është **100 ngarkime/ditë për projekt**, e ndarë mes të gjitha llogarive të atij projekti. Ruhet para çdo nisjeje upload-i dhe rinis në mesnatën Pacific. [Kontrollo kuotën reale dhe kërko rritje sipas nevojës](https://developers.google.com/youtube/data/guides/quota_and_compliance_audits). Ndrysho numrin në panel vetëm pasi kuota e projektit të jetë rritur. Shtimi i PC-ve nuk rrit kuotën.
 
