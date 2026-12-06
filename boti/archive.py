@@ -73,17 +73,23 @@ def prune_cache(store):
         if not path.is_file():
             continue
         try:
+            from boti.media import sha256
+
+            # Hash exported copies before taking the write lock: hashing videos inside the
+            # transaction held it long enough for other writers to fail with "database is locked".
+            copies = []
+            for clip in store.all("SELECT id,group_id FROM clips WHERE asset_id=?", (asset["id"],)):
+                exported = store.config.root / "exports" / clip["group_id"] / clip["id"] / "video.mp4"
+                if exported.is_file() and (
+                    os.path.samefile(exported, path) or sha256(exported) == asset["sha256"]
+                ):
+                    copies.append(exported)
             # Serialize the final eligibility check with touches/restores and new task assignments.
             with store.connect(immediate=True) as db:
                 if not db.execute(eligible + " AND a.id=?", (cutoff, asset["id"])).fetchone():
                     continue
-                for clip in db.execute("SELECT id,group_id FROM clips WHERE asset_id=?", (asset["id"],)):
-                    exported = store.config.root / "exports" / clip["group_id"] / clip["id"] / "video.mp4"
-                    if exported.is_file():
-                        from boti.media import sha256
-
-                        if os.path.samefile(exported, path) or sha256(exported) == asset["sha256"]:
-                            exported.unlink()
+                for exported in copies:
+                    exported.unlink(missing_ok=True)
                 path.unlink()
         except OSError:
             continue  # A video currently being viewed may be locked on Windows.

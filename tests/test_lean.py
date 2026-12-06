@@ -89,6 +89,31 @@ def test_resume_refetches_fragments_cut_off_by_a_restart(store, monkeypatch):
     assert finished.exists() and state.exists() and not cut_off.exists()
 
 
+def test_a_fragment_the_cdn_refuses_to_resume_requeues_instead_of_failing(store, monkeypatch):
+    job, _ = store.create_job(KICK, "v1", ["pc-1-g1"])
+    directory = store.config.root / "media" / job
+    directory.mkdir(parents=True)
+    cut_off = directory / "source.mp4.part-Frag9.part"
+
+    class Downloader(downloader([])):
+        def extract_info(self, url, download=False, ie_key=None):
+            if download:
+                cut_off.write_bytes(b"half")
+                raise RuntimeError("[download] Got error: HTTP Error 416: Range Not Satisfiable")
+            return super().extract_info(url, download, ie_key)
+
+    monkeypatch.setattr("yt_dlp.YoutubeDL", Downloader)
+    pipeline = Pipeline(store)
+    for attempt in (1, 2):
+        pipeline.ingest_next()
+        row = store.one("SELECT status,error,metadata FROM jobs WHERE id=?", (job,))
+        assert row["status"] == "queued" and "vazhdon vetë" in row["error"]
+        assert json.loads(row["metadata"])["fragment_retries"] == attempt
+    store.execute("UPDATE jobs SET metadata=json_set(metadata,'$.fragment_retries',20) WHERE id=?", (job,))
+    pipeline.ingest_next()
+    assert store.one("SELECT status FROM jobs WHERE id=?", (job,))["status"] == "failed"
+
+
 def test_queue_ignores_the_stale_full_quality_estimate_of_a_lean_job(store, monkeypatch):
     job, _ = store.create_job(KICK, "v1", ["pc-1-g1"])
     store.execute(

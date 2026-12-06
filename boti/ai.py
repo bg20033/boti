@@ -34,9 +34,12 @@ def _process_rss() -> int:
 
 
 def whisper_resident_gb() -> float:
-    """RAM held by the cached Whisper model; it is released before AI work, so it counts as free."""
+    """RAM the idle cached Whisper model would free before AI work. A model in use by a parallel
+    transcription is not releasable, so it reports 0 and the AI admission check stays strict."""
     with _whisper_lock:
-        return round(_whisper["bytes"] / 1024**3, 3) if _whisper["model"] is not None else 0.0
+        if _whisper["model"] is None or _whisper["users"]:
+            return 0.0
+        return round(_whisper["bytes"] / 1024**3, 3)
 
 
 def _acquire_whisper(model_name, device):

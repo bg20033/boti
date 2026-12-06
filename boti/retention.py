@@ -118,20 +118,37 @@ def cleanup_sources(store, job_id=None):
                         if not resolved.is_relative_to(directory):
                             raise ValueError("Source cache link leaves its job directory")
                         candidates.add(resolved)
-                for path in candidates - protected:
-                    if path.is_file():
-                        size = path.stat().st_size
-                        path.unlink()
-                        result["files_removed"] += 1
-                        result["bytes_removed"] += size
+                doomed = candidates - protected
+                # Claim the cleanup under the lock (re-edits check this flag), but delete the files
+                # after committing: removing a multi-GB VOD can outlast SQLite's busy timeout and
+                # made concurrent ingests fail with "database is locked".
                 metadata["originals_cleaned"] = True
                 metadata["originals_cleaned_at"] = now
                 db.execute("UPDATE jobs SET metadata=? WHERE id=?", (encode(metadata), row["id"]))
-                db.execute(
-                    "INSERT INTO events(level,message,job_id,created) VALUES ('info',?,?,?)",
-                    ("Videoja burimore dhe cache-i u pastruan; klipet u ruajtën.", row["id"], now),
+            leftover = False
+            for path in doomed:
+                try:
+                    stat = path.stat()
+                except FileNotFoundError:
+                    continue
+                if stat.st_mtime > now:
+                    continue  # Written after the decision (a retried download): not ours to delete.
+                try:
+                    path.unlink()
+                except OSError:
+                    leftover = True  # Windows can still hold a just-finished input open.
+                    continue
+                result["files_removed"] += 1
+                result["bytes_removed"] += stat.st_size
+            if leftover:
+                store.execute(
+                    "UPDATE jobs SET metadata=json_remove(metadata,'$.originals_cleaned','$.originals_cleaned_at') WHERE id=?",
+                    (row["id"],),
                 )
-                result["jobs_cleaned"] += 1
+                result["retry_jobs"] += 1
+                continue
+            store.event("Videoja burimore dhe cache-i u pastruan; klipet u ruajtën.", job_id=row["id"])
+            result["jobs_cleaned"] += 1
         except (OSError, ValueError):
             # Windows can still hold a just-finished input open. Retry next sweep.
             result["retry_jobs"] += 1

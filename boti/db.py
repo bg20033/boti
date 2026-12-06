@@ -389,6 +389,39 @@ class Store:
                 (now, now),
             )
 
+    SLOW_AI_FACTOR = 3
+    SLOW_AI_MIN_SAMPLES = 5
+
+    def slow_ai_kinds(self, db, worker_id, eligible, now) -> set[str]:
+        """AI kinds this PC should leave to a much faster PC that can also do them.
+
+        Measured over the last 7 days: a PC whose AI runs on the CPU can take 8x longer per task,
+        so its time is better spent on transcription and rendering."""
+        cached = getattr(self, "_ai_speed", None)
+        if not cached or now - cached[0] > 300:
+            speeds = {
+                (row["worker_id"], row["kind"]): row["seconds"]
+                for row in db.execute(
+                    """SELECT worker_id,kind,avg(finished-started) seconds FROM tasks
+                    WHERE kind IN ('analyze','quality') AND status='complete' AND finished>?
+                    AND started IS NOT NULL GROUP BY worker_id,kind HAVING count(*)>=?""",
+                    (now - 7 * 86400, self.SLOW_AI_MIN_SAMPLES),
+                )
+            }
+            self._ai_speed = cached = (now, speeds)
+        speeds = cached[1]
+        slow = set()
+        for kind in ("analyze", "quality"):
+            mine = speeds.get((worker_id, kind))
+            rivals = [
+                seconds
+                for (other, measured), seconds in speeds.items()
+                if measured == kind and other != worker_id and kind in eligible.get(other, ())
+            ]
+            if mine and rivals and mine >= self.SLOW_AI_FACTOR * min(rivals):
+                slow.add(kind)
+        return slow
+
     def claim(self, worker_id):
         self.reap()
         now = time.time()
@@ -399,15 +432,24 @@ class Store:
             worker = db.execute("SELECT * FROM workers WHERE id=?", (worker_id,)).fetchone()
             if not worker or worker["paused"]:
                 return None
-            if db.execute(
-                "SELECT id FROM tasks WHERE worker_id=? AND status='running'", (worker_id,)
-            ).fetchone():
+            from boti.routing import RESOURCE_CLASS, free_kinds, worker_slots
+
+            running = {}
+            for row in db.execute("SELECT worker_id,kind FROM tasks WHERE status='running'"):
+                running.setdefault(row["worker_id"], []).append(row["kind"])
+            mine = running.get(worker_id, [])
+            if len(mine) >= worker_slots(worker["hardware"]):
                 return None
             workers = db.execute("SELECT id,capabilities,hardware,last_seen,paused FROM workers").fetchall()
-            busy = frozenset(
-                row["worker_id"]
-                for row in db.execute("SELECT DISTINCT worker_id FROM tasks WHERE status='running'")
-            )
+            # What each PC can't start right now: everything when its slots are full, otherwise
+            # the kinds whose resource (AI, Whisper, video) it is already using.
+            every_kind = set(RESOURCE_CLASS)
+            blocked = {
+                row["id"]: every_kind
+                if len(running.get(row["id"], [])) >= worker_slots(row["hardware"])
+                else every_kind - free_kinds(running.get(row["id"], []), every_kind)
+                for row in workers
+            }
             from boti.styles import RENDER_REVISION
 
             # Capabilities per render revision: a worker only renders the styles it reports.
@@ -421,11 +463,25 @@ class Store:
                     quality_parallel_workers=settings.quality_parallel_workers,
                     memory_min_available_gb=settings.memory_min_available_gb,
                     memory_max_percent=settings.memory_max_percent,
-                    busy=busy,
+                    blocked=blocked,
                 )[worker_id]
                 for revision in range(RENDER_REVISION + 1)
             ]
-            capabilities = sorted(set().union(*by_revision))
+            capabilities = free_kinds(mine, set().union(*by_revision))
+            if capabilities & {"analyze", "quality"}:
+                # Eligibility of every PC regardless of its current load: a fast PC that is merely
+                # busy will be free in a minute, while a slow one takes many minutes per AI task.
+                eligible = eligible_capabilities(
+                    workers,
+                    settings.analysis_worker_id,
+                    now,
+                    quality_worker_id=settings.quality_worker_id,
+                    quality_parallel_workers=settings.quality_parallel_workers,
+                    memory_min_available_gb=settings.memory_min_available_gb,
+                    memory_max_percent=settings.memory_max_percent,
+                )
+                capabilities -= self.slow_ai_kinds(db, worker_id, eligible, now)
+            capabilities = sorted(capabilities)
             if not capabilities:
                 return None
             marks = ",".join("?" for _ in capabilities)

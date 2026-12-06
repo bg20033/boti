@@ -43,6 +43,9 @@ class WorkerConfig(BaseModel):
     verify_tls: bool | str = True
     memory_min_available_gb: float = Field(default=2, ge=0.25, le=128)
     memory_max_percent: float = Field(default=90, ge=50, le=99)
+    # Tasks run side by side when they use different resources (AI model, Whisper, video encode).
+    # One task rarely fills a modern PC: a 12-thread CPU sat at ~33% while transcribing alone.
+    slots: int = Field(default=2, ge=1, le=4)
 
     @field_validator("coordinator_url", "ollama_url")
     @classmethod
@@ -71,6 +74,7 @@ def inspect_hardware(config: WorkerConfig, probe_ai=False) -> dict:
         "whisper": importlib.util.find_spec("faster_whisper") is not None,
         "ollama": False,
         "model": config.model,
+        "slots": config.slots,
     }
     try:
         response = httpx.get(f"{config.ollama_url}/api/tags", timeout=5)
@@ -136,8 +140,9 @@ class Worker:
         self.memory_gate = MemoryGate()
         self.ai_used = False
         self.ai_resident_gb = 0
-        self.active: dict | None = None
-        self.lost_lease = False
+        self.active: dict[str, dict] = {}
+        self.lost: set[str] = set()
+        self.running: set[asyncio.Task] = set()
         self.stopped = asyncio.Event()
         self.client = httpx.AsyncClient(
             base_url=config.coordinator_url,
@@ -178,13 +183,14 @@ class Worker:
                     "cache_purge_generation": getattr(self, "cache_purge_generation", 0),
                 },
             }
-            if self.active:
-                body.update(task_id=self.active["id"], lease_token=self.active["lease_token"])
+            body["leases"] = [
+                {"task_id": task["id"], "lease_token": task["lease_token"]}
+                for task in list(self.active.values())
+            ]
             try:
                 response = await self.client.post("/api/worker/heartbeat", json=body)
-                if response.status_code == 409:
-                    self.lost_lease = True
                 response.raise_for_status()
+                self.lost.update(response.json().get("lost") or [])
             except httpx.HTTPError:
                 log.warning("Main-i nuk arrihet; agjenti pret lidhjen")
             try:
@@ -267,20 +273,25 @@ class Worker:
             return {**result, "output": str(destination)}
         raise ValueError("Unknown task kind")
 
+    def ai_active(self) -> bool:
+        return any(t["kind"] in {"analyze", "quality"} for t in self.active.values())
+
     async def execute_task(self, task):
-        self.active, self.lost_lease = task, False
+        self.active[task["id"]] = task
+        self.lost.discard(task["id"])
         directory = self.cache / task["id"] / task["lease_token"][:12]
         directory.mkdir(parents=True, exist_ok=True)
         try:
             if task["kind"] not in {"analyze", "quality"}:
-                await self.release_idle_ai()
+                if not self.ai_active():  # Never unload the model under a parallel AI task.
+                    await self.release_idle_ai()
             else:
                 self.ai_used = True
             if task["kind"] == "analyze":
                 release_whisper()  # The vision model needs the RAM; analysis never uses Whisper.
             paths = await self.download_assets(task, directory)
             result = await asyncio.to_thread(self.process, task, paths, directory)
-            if self.lost_lease:
+            if task["id"] in self.lost:
                 log.warning("Caktimi skadoi; rezultati nuk dorëzohet")
                 return
             if task["kind"] == "render":
@@ -328,8 +339,16 @@ class Worker:
             except httpx.HTTPError:
                 pass
         finally:
-            self.active = None
+            self.active.pop(task["id"], None)
+            self.lost.discard(task["id"])
             shutil.rmtree(directory, ignore_errors=True)
+
+    async def wait_for_slot(self, seconds=5):
+        """Sleep until a running task finishes or a few seconds pass, whichever is first."""
+        if self.running:
+            await asyncio.wait(self.running, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+        else:
+            await asyncio.sleep(seconds)
 
     async def release_idle_ai(self):
         if not self.ai_used:
@@ -369,25 +388,36 @@ class Worker:
 
                     if await service_one(self):
                         continue
+                    if len(self.active) >= self.config.slots:
+                        await self.wait_for_slot()
+                        continue
                     if self.memory_gate.check(
                         min_gb=self.config.memory_min_available_gb, max_percent=self.config.memory_max_percent
                     )["memory_paused"]:
-                        await self.release_idle_ai()
-                        release_whisper()
-                        await asyncio.sleep(5)
+                        if not self.active:
+                            await self.release_idle_ai()
+                            release_whisper()
+                        await self.wait_for_slot()
                         continue
                     release_whisper(self.config.whisper_keep_seconds)
                     response = await self.client.post("/api/worker/claim")
                     response.raise_for_status()
                     task = response.json().get("task")
                     if task:
-                        await self.execute_task(task)
+                        # Run it in the background and immediately ask for work for the free slot;
+                        # the main only hands out a task that uses a different resource.
+                        self.active[task["id"]] = task  # Reserve the slot before the task starts.
+                        job = asyncio.create_task(self.execute_task(task))
+                        self.running.add(job)
+                        job.add_done_callback(self.running.discard)
                         continue
                 except httpx.HTTPError:
                     log.warning("Radha nuk arrihet; riprovim pas 5 sekondash")
-                await asyncio.sleep(5)
+                await self.wait_for_slot()
         finally:
             self.stopped.set()
+            if self.running:
+                await asyncio.gather(*self.running, return_exceptions=True)
             await heartbeat
             await archive_service
             await self.client.aclose()

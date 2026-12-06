@@ -109,14 +109,15 @@ def test_a_pc_much_slower_at_the_same_job_is_named_with_the_ollama_check(store):
     assert "slow_pc-1_quality" not in keys(diagnose(store))
 
 
-def test_database_locked_failures_are_a_code_problem(store):
+def test_database_locked_failures_say_the_code_fix_landed_and_ask_for_a_retry(store):
     job, _ = store.create_job("https://twitch.tv/videos/555", "555", [])
     store.execute(
         "UPDATE jobs SET status='failed',error='database is locked',updated=? WHERE id=?", (time.time(), job)
     )
     item = next(item for item in diagnose(store)["findings"] if item["key"] == "ingest_failures")
-    assert item["owner"] == "code" and item["severity"] == "high"
+    assert item["owner"] == "operator" and item["severity"] == "medium"
     assert item["evidence"] == ["1 × databaza e zënë (database is locked)"]
+    assert "u rregullua" in item["fixes"][0] and "Provo sërish" in item["fixes"][0]
 
 
 def test_never_connected_pcs_are_listed(store):

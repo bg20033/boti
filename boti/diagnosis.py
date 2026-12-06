@@ -264,8 +264,8 @@ def diagnose(store, now=None):
         fixes = []
         if failures.get("db_locked"):
             fixes.append(
-                "'database is locked' është gabim në kod: fshirja e skedarëve bëhet brenda transaksionit "
-                "të databazës. Duhet rregulluar në kod; deri atëherë provo sërish VOD-et e dështuara."
+                "'database is locked' u rregullua në kod: pastrimi i skedarëve s'e mban më databazën dhe "
+                "shkarkimi riprovon vetë kur databaza është e zënë. Provo sërish VOD-et e dështuara."
             )
         if failures.get("conversion"):
             fixes.append("Konvertimi zakonisht dështon kur mbaron disku: liro disk dhe provo sërish.")
@@ -274,12 +274,12 @@ def diagnose(store, now=None):
         findings.append(
             finding(
                 "ingest_failures",
-                "high" if failures.get("db_locked") else "medium",
+                "medium",
                 "sources",
                 f"{sum(failures.values())} VOD dështuan në {WINDOW_DAYS} ditë",
                 [f"{n} × {names[k]}" for k, n in sorted(failures.items(), key=lambda item: -item[1])],
                 fixes or ["Hap punët e dështuara te Videot për hollësi."],
-                owner="code" if failures.get("db_locked") else "operator",
+                owner="operator",
             )
         )
 
@@ -306,7 +306,13 @@ def diagnose(store, now=None):
                         f"{empty_days} nga {WINDOW_DAYS} ditët e fundit pa asnjë klip të ri.",
                         "Nuk mungon fuqia e PC-ve: mungojnë VOD-et e shkarkuara.",
                     ],
-                    ["Zgjidh fillimisht pengesën e shkarkimit/diskut më sipër."],
+                    ["Zgjidh fillimisht pengesën e shkarkimit/diskut më sipër."]
+                    if blocked
+                    else [
+                        "Disku s'e bllokon më radhën: shkarkimi i lehtë dhe 2 VOD njëherësh e mbushin "
+                        "radhën. Ky tregues bie gjatë ditëve të ardhshme.",
+                        "Nëse prapë rrinë kot, ndiq më shumë kanale që të hyjnë më shumë VOD.",
+                    ],
                 )
             )
     stale = [w["id"] for w in workers if (w["last_seen"] or 0) < now - 3600]
@@ -351,7 +357,8 @@ def diagnose(store, now=None):
                         ],
                         [
                             f"Në {row['worker_id']} ekzekuto 'ollama ps': modeli duhet të jetë '100% GPU'. "
-                            "Nëse shkruan CPU, rregullo drajverët e GPU-së ose hiqja këtë rol atij PC-je."
+                            "Nëse shkruan CPU, rregullo drajverët e GPU-së. Deri atëherë boti ia lë vetë "
+                            "punët AI PC-së më të shpejtë dhe këtij i jep transkriptim e renderim."
                             if ai
                             else f"Kontrollo ngarkesën e CPU-së në {row['worker_id']} ose hiqja këtë rol."
                         ],

@@ -41,8 +41,13 @@ def routes(store, admin):
             job = db.execute("SELECT * FROM jobs WHERE id=?", (clip["job_id"],)).fetchone()
             if job["review_mode"] != "automatic":
                 raise HTTPException(409, "Rieditimi kërkon punë me kontroll automatik")
-            source = json.loads(job["metadata"]).get("source")
-            if not source or not store.config.path(source).is_file():
+            job_metadata = json.loads(job["metadata"])
+            source = job_metadata.get("source")
+            if (
+                not source
+                or job_metadata.get("originals_cleaned")  # Cleanup claimed it; files are going away.
+                or not store.config.path(source).is_file()
+            ):
                 raise HTTPException(409, "Burimi origjinal mungon; shtoje videon si provë të re")
             metadata = json.loads(clip["metadata"])
             metadata = transform(metadata, job)

@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import shutil
+import sqlite3
 import time
 from pathlib import Path
 
@@ -68,6 +69,9 @@ class Pipeline:
 
     def ingest_next(self):
         settings = self.store.settings()
+        # Only this loop downloads, one VOD at a time, so a job still marked 'downloading' between
+        # calls lost its status update (e.g. a locked database) and must go back in line.
+        self.store.execute("UPDATE jobs SET status='queued' WHERE status='downloading'")
         if settings.paused or self.memory_held():
             return
         # A job already rendering/reviewing its clips no longer needs transcription or analysis. Letting
@@ -98,6 +102,20 @@ class Pipeline:
                     "UPDATE jobs SET status='queued',error=?,updated=? WHERE id=?",
                     (str(exc), time.time(), queued["id"]),
                 )
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) and "busy" not in str(exc):
+                    log.exception("Ingestion failed for %s", queued["id"])
+                    self.fail_job(queued["id"], str(exc))
+                    return
+                # Another writer held the database; the download state is kept, so just retry.
+                log.warning("Database busy while ingesting %s; retrying", queued["id"])
+                try:
+                    self.store.execute(
+                        "UPDATE jobs SET status='queued',error=?,updated=? WHERE id=?",
+                        ("Databaza ishte e zënë; shkarkimi rinis vetë", time.time(), queued["id"]),
+                    )
+                except sqlite3.OperationalError:
+                    pass  # Still locked: the restart reset (downloading -> queued) recovers it.
             except Exception as exc:
                 log.exception("Ingestion failed for %s", queued["id"])
                 self.fail_job(queued["id"], str(exc))
@@ -285,9 +303,23 @@ class Pipeline:
                 progress({})
                 try:
                     info = downloader.extract_info(job["url"], download=True, ie_key=adapter.extractor)
-                except Exception:
+                except Exception as exc:
                     if pause_reason:
                         raise DownloadPaused(pause_reason) from None
+                    # Kick's CDN refuses to resume a fragment that was cut off mid-transfer (HTTP 416)
+                    # and yt-dlp then gives up on the whole VOD. The finished fragments are kept and
+                    # the cut-off one is fetched again from scratch on the next round.
+                    retries = json.loads(
+                        self.store.one("SELECT metadata FROM jobs WHERE id=?", (job["id"],))["metadata"]
+                    ).get("fragment_retries", 0)
+                    if ("416" in str(exc) or "Range Not Satisfiable" in str(exc)) and retries < 20:
+                        self.store.execute(
+                            "UPDATE jobs SET metadata=json_set(metadata,'$.fragment_retries',?) WHERE id=?",
+                            (retries + 1, job["id"]),
+                        )
+                        raise DownloadPaused(
+                            "Një fragment u ndërpre; shkarkimi vazhdon vetë nga pika ku mbeti"
+                        ) from None
                     raise
                 # Merged audio+video downloads end up in a different file than the template predicts.
                 merged = (info.get("requested_downloads") or [{}])[0].get("filepath")

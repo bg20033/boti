@@ -50,11 +50,18 @@ class Login(BaseModel):
     token: str = Field(max_length=200)
 
 
+class Lease(BaseModel):
+    task_id: str
+    lease_token: str
+
+
 class Heartbeat(BaseModel):
     capabilities: list[str] = Field(default_factory=list, max_length=5)
     hardware: dict = Field(default_factory=dict)
+    # Single-task workers (0.18 and older) send one lease; multi-slot workers send `leases`.
     task_id: str | None = None
     lease_token: str | None = None
+    leases: list[Lease] = Field(default_factory=list, max_length=4)
 
 
 class InstagramConnection(BaseModel):
@@ -499,7 +506,13 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
             store.heartbeat(identity["id"], body.capabilities, body.hardware, body.task_id, body.lease_token)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-        return {"ok": True}
+        lost = []
+        for lease in body.leases:
+            try:
+                store.heartbeat(identity["id"], task_id=lease.task_id, lease_token=lease.lease_token)
+            except ValueError:
+                lost.append(lease.task_id)  # Only that task stops; the others keep their leases.
+        return {"ok": True, "lost": lost}
 
     @app.post("/api/worker/claim")
     def claim(identity=Depends(worker)):
@@ -758,10 +771,12 @@ def create_app(data_dir=None, *, background=True, secure_cookies=False):
                 (item["id"],),
             )
             job = store.one("SELECT metadata,review_mode FROM jobs WHERE id=?", (item["job_id"],))
-            source = json.loads(job["metadata"]).get("source")
+            job_metadata = json.loads(job["metadata"])
+            source = job_metadata.get("source")
             item["can_edit_title"] = bool(
                 job["review_mode"] == "automatic"
                 and not item["publications"]
+                and not job_metadata.get("originals_cleaned")
                 and source
                 and config.path(source).is_file()
             )

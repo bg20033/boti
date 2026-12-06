@@ -7,6 +7,29 @@ from boti.resources import ai_memory_blocked, memory_blocked
 
 EDITORIAL = frozenset({"analyze", "quality"})
 EXECUTION = frozenset({"transcribe", "render", "repair"})
+# Tasks sharing a resource class never run side by side on one PC: one AI model, one Whisper
+# model, one video encode. Different classes can share a PC that reports more than one slot.
+RESOURCE_CLASS = {
+    "analyze": "ai",
+    "quality": "ai",
+    "transcribe": "speech",
+    "repair": "speech",
+    "render": "video",
+}
+
+
+def worker_slots(hardware) -> int:
+    """Concurrent tasks a worker accepts; workers that don't report it run one at a time."""
+    if isinstance(hardware, str):
+        hardware = json.loads(hardware or "{}")
+    slots = (hardware or {}).get("slots", 1)
+    return max(1, min(4, slots)) if type(slots) is int else 1
+
+
+def free_kinds(running_kinds, capabilities):
+    """Capabilities still usable next to the tasks a worker is already running."""
+    occupied = {RESOURCE_CLASS.get(kind, kind) for kind in running_kinds}
+    return {kind for kind in capabilities if RESOURCE_CLASS.get(kind, kind) not in occupied}
 
 
 def eligible_capabilities(
@@ -18,10 +41,12 @@ def eligible_capabilities(
     quality_parallel_workers=1,
     memory_min_available_gb=2,
     memory_max_percent=90,
-    busy=frozenset(),
+    blocked=None,
 ):
-    """busy: workers currently running a task. The main helps with execution only when every
-    capable remote PC is busy, so queued transcripts/renders never wait on an idle main."""
+    """blocked: per worker, the kinds it cannot start right now (all slots taken, or that resource
+    already in use). The main helps with execution only when no capable remote can start it, so
+    queued transcripts/renders never wait next to an idle main."""
+    blocked = blocked or {}
     now = time.time() if now is None else now
     available = {}
     hardware_by_id = {}
@@ -77,7 +102,7 @@ def eligible_capabilities(
     # remotes are busy (or none is connected), the main joins in instead of idling next to a queue.
     for kind in EXECUTION:
         if any(
-            kind in caps and identity not in busy
+            kind in caps and kind not in blocked.get(identity, ())
             for identity, caps in available.items()
             if identity != primary_id
         ):
