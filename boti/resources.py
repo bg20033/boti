@@ -44,7 +44,8 @@ class MemoryGate:
         return {**sample, "memory_paused": self.held}
 
 
-def ai_memory_blocked(hardware):
+def ai_free_gb(hardware):
+    """RAM the next AI task can use, or None when the PC does not report it."""
     available = hardware.get("available_ram_gb")
     if (
         available is None
@@ -53,7 +54,7 @@ def ai_memory_blocked(hardware):
     ):
         available = hardware["ram_gb"] * (1 - hardware["ram_percent"] / 100)
     if type(available) not in (int, float) or not math.isfinite(available):
-        return False
+        return None
     # The loaded AI model and the cached Whisper model (released before every AI task) both
     # become free for the next AI task, so neither may block it.
     releasable = 0
@@ -61,7 +62,20 @@ def ai_memory_blocked(hardware):
         value = hardware.get(key, 0)
         if type(value) in (int, float) and math.isfinite(value):
             releasable += max(0, value)
-    return available + releasable < ai_ram_needed_gb(hardware)
+    return available + releasable
+
+
+def ai_memory_blocked(hardware):
+    free = ai_free_gb(hardware)
+    return free is not None and free < ai_ram_needed_gb(hardware)
+
+
+def quality_memory_blocked(hardware):
+    """A final check also transcribes the clip; Whisper on the CPU needs ~2 GB next to the AI."""
+    if hardware.get("whisper_device") == "cuda":
+        return False
+    free = ai_free_gb(hardware)
+    return free is not None and free < ai_ram_needed_gb(hardware) + 2
 
 
 def ai_ram_needed_gb(hardware) -> float:

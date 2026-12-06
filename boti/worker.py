@@ -411,7 +411,7 @@ class Worker:
                 self.ai_used = True
             if task["kind"] == "analyze" and not self.ai_stays_loaded():
                 release_whisper()  # The vision model needs the RAM; analysis never uses Whisper.
-            paths = await self.download_assets(task, directory)
+            paths = await self.across_restarts(lambda: self.download_assets(task, directory))
             result = await asyncio.to_thread(self.process, task, paths, directory)
             if task["id"] in self.lost:
                 log.warning("Caktimi skadoi; rezultati nuk dorëzohet")
@@ -427,21 +427,26 @@ class Worker:
                         while block := handle.read(1024 * 1024):
                             yield block
 
-                response = await self.client.put(
-                    f"/api/worker/tasks/{task['id']}/output",
-                    content=blocks(),
-                    headers={
-                        "X-Lease-Token": task["lease_token"],
-                        "Content-Type": "video/mp4",
-                        "Content-Length": str(output.stat().st_size),
-                        "X-SHA256": sha256(output),
-                    },
+                digest = sha256(output)
+                response = await self.across_restarts(
+                    lambda: self.client.put(
+                        f"/api/worker/tasks/{task['id']}/output",
+                        content=blocks(),
+                        headers={
+                            "X-Lease-Token": task["lease_token"],
+                            "Content-Type": "video/mp4",
+                            "Content-Length": str(output.stat().st_size),
+                            "X-SHA256": digest,
+                        },
+                    )
                 )
                 response.raise_for_status()
                 result.update(response.json())
-            response = await self.client.post(
-                f"/api/worker/tasks/{task['id']}/complete",
-                json={"lease_token": task["lease_token"], "result": result},
+            response = await self.across_restarts(
+                lambda: self.client.post(
+                    f"/api/worker/tasks/{task['id']}/complete",
+                    json={"lease_token": task["lease_token"], "result": result},
+                )
             )
             response.raise_for_status()
             log.info("U përfundua %s: %s", task["kind"], task["id"])
@@ -464,6 +469,17 @@ class Worker:
             self.active.pop(task["id"], None)
             self.lost.discard(task["id"])
             shutil.rmtree(directory, ignore_errors=True)
+
+    async def across_restarts(self, call, attempts=24, pause=5.0):
+        """Retry a request to the main while it restarts (~20 s) instead of throwing away finished
+        work; three such failures used to mark a good clip as technically failed."""
+        for attempt in range(attempts):
+            try:
+                return await call()
+            except httpx.TransportError:
+                if attempt == attempts - 1 or self.stopped.is_set():
+                    raise
+                await asyncio.sleep(pause)
 
     async def wait_for_slot(self, seconds=5):
         """Sleep until a running task finishes or a few seconds pass, whichever is first."""

@@ -291,3 +291,27 @@ def test_source_cleanup_retries_a_file_windows_still_holds(store, monkeypatch):
     assert cleanup_sources(store, job_id)["retry_jobs"] == 1 and source.exists()
     metadata = json.loads(store.one("SELECT metadata FROM jobs WHERE id=?", (job_id,))["metadata"])
     assert "originals_cleaned" not in metadata  # The next sweep tries again.
+
+
+def test_finished_work_survives_a_restart_of_the_main():
+    import httpx
+
+    from boti.worker import Worker
+
+    worker = object.__new__(Worker)
+    worker.stopped = asyncio.Event()
+    calls = []
+
+    async def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise httpx.ConnectError("main restarting")
+        return "uploaded"
+
+    assert asyncio.run(worker.across_restarts(flaky, pause=0)) == "uploaded" and len(calls) == 3
+
+    async def broken():
+        raise httpx.HTTPStatusError("bad", request=httpx.Request("GET", "http://x"), response=None)
+
+    with pytest.raises(httpx.HTTPStatusError):  # A real refusal from the main is not retried.
+        asyncio.run(worker.across_restarts(broken, pause=0))

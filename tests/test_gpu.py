@@ -200,3 +200,12 @@ def test_captions_transcribed_before_render_become_the_clips_captions(store):
     assert json.loads(row["metadata"])["segments"] == fresh and row["status"] == "checking"
     version = store.one("SELECT metadata FROM clip_versions WHERE clip_id=?", (clip,))
     assert json.loads(version["metadata"])["segments"] == fresh
+
+
+def test_a_cpu_whisper_pc_with_little_ram_analyses_but_leaves_final_checks_to_others():
+    from boti.resources import ai_memory_blocked, quality_memory_blocked
+
+    main = {"available_ram_gb": 2.8, "gpu": {"name": "RX 6600", "vram_gb": 8.0}, "whisper_device": "cpu"}
+    assert not ai_memory_blocked(main) and quality_memory_blocked(main)
+    assert not quality_memory_blocked({**main, "available_ram_gb": 6.0})
+    assert not quality_memory_blocked({**main, "whisper_device": "cuda"})

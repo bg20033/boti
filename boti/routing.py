@@ -3,7 +3,7 @@
 import json
 import time
 
-from boti.resources import ai_memory_blocked, memory_blocked
+from boti.resources import ai_memory_blocked, memory_blocked, quality_memory_blocked
 
 EDITORIAL = frozenset({"analyze", "quality"})
 EXECUTION = frozenset({"transcribe", "render", "repair"})
@@ -78,6 +78,8 @@ def eligible_capabilities(
             available[worker["id"]].difference_update(EDITORIAL | EXECUTION)
         elif ai_memory_blocked(hardware):
             available[worker["id"]].difference_update(EDITORIAL)
+        elif quality_memory_blocked(hardware):
+            available[worker["id"]].discard("quality")
         if render_revision:
             hardware = worker["hardware"]
             if isinstance(hardware, str):
