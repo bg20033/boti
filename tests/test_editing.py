@@ -221,3 +221,24 @@ def test_whisper_receives_source_language_and_vocabulary(monkeypatch):
     assert captured["language"] == "sq"
     assert captured["hotwords"] == "Prishtina, emri i lojës"
     assert captured["word_timestamps"] is True and result["language"] == "sq"
+
+
+def test_a_hallucinated_endless_token_is_dropped_instead_of_failing_the_vod():
+    from boti.models import Transcript
+
+    garbage = "-" + "le" * 150
+    transcript = Transcript.model_validate(
+        {
+            "segments": [
+                {
+                    "start": 0,
+                    "end": 3,
+                    "text": f" Real words {garbage} here",
+                    "words": [word(0, 1, " Real"), word(1, 2, garbage), word(2, 3, " here")],
+                }
+            ]
+        }
+    )
+    segment = transcript.segments[0]
+    assert [w.word for w in segment.words] == [" Real", " here"]
+    assert segment.text == "Real words here"

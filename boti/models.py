@@ -101,11 +101,37 @@ class Word(BaseModel):
     word: str = Field(max_length=200)
 
 
+MAX_WORD_CHARS = 60
+GARBAGE_TOKEN = re.compile(rf"\S{{{MAX_WORD_CHARS + 1},}}")
+
+
 class Segment(BaseModel):
     start: float = Field(ge=0)
     end: float = Field(ge=0)
     text: str = Field(max_length=10000)
     words: list[Word] = Field(default_factory=list, max_length=2000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_hallucinated_tokens(cls, data):
+        """Whisper sometimes hallucinates one endless token ("-lelelele…") over noise or music.
+        No spoken word is longer than 60 characters: drop such tokens instead of failing the whole
+        chunk, which used to fail the entire VOD after three attempts."""
+        if not isinstance(data, dict):
+            return data
+        words = data.get("words")
+        if isinstance(words, list):
+            data = {
+                **data,
+                "words": [
+                    w
+                    for w in words
+                    if not (isinstance(w, dict) and len(str(w.get("word", "")).strip()) > MAX_WORD_CHARS)
+                ],
+            }
+        if isinstance(data.get("text"), str) and GARBAGE_TOKEN.search(data["text"]):
+            data = {**data, "text": " ".join(GARBAGE_TOKEN.sub(" ", data["text"]).split())}
+        return data
 
 
 class Transcript(BaseModel):
