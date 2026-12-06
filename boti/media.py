@@ -665,30 +665,38 @@ def webcam_box(grays: list, faces: list[tuple[int, float, float, float]]) -> dic
     return None
 
 
+HARDWARE_ENCODERS = ("h264_nvenc", "h264_amf")
+
+
 def available_encoder(preference="auto") -> str:
+    """The first GPU encoder that really encodes here (NVIDIA, then AMD), else the CPU."""
     if preference == "cpu":
         return "libx264"
-    try:
-        run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=s=128x128:d=0.1",
-                "-c:v",
-                "h264_nvenc",
-                "-f",
-                "null",
-                "-",
-            ],
-            timeout=20,
-        )
-        return "h264_nvenc"
-    except (RuntimeError, FileNotFoundError, subprocess.TimeoutExpired):
-        return "libx264"
+    for encoder in HARDWARE_ENCODERS:
+        try:
+            run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=s=256x256:d=0.2",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:v",
+                    encoder,
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                timeout=20,
+            )
+            return encoder
+        except (RuntimeError, FileNotFoundError, subprocess.TimeoutExpired):
+            continue
+    return "libx264"
 
 
 def render(
@@ -821,11 +829,10 @@ def render(
         )
     else:
         graph += f"[finished]setsar=1,subtitles=filename=captions.ass,{finish}[out]"
-    video_options = (
-        ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"]
-        if encoder == "h264_nvenc"
-        else ["-c:v", "libx264", "-preset", "fast", "-crf", "20"]
-    )
+    video_options = {
+        "h264_nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
+        "h264_amf": ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak", "-b:v", "12M"],
+    }.get(encoder, ["-c:v", "libx264", "-preset", "fast", "-crf", "20"])
     command = [
         "ffmpeg",
         "-hide_banner",
@@ -867,7 +874,7 @@ def render(
     try:
         run(command, cwd=work)
     except RuntimeError:
-        if encoder == "h264_nvenc":
+        if encoder in HARDWARE_ENCODERS:
             return render(source, destination, payload, "libx264", logo)
         raise
     return {

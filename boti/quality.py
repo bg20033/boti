@@ -321,10 +321,14 @@ def check_rendered(ai, path, payload, work, config=None):
                 # An unavailable/invalid second opinion preserves the original rejection.
                 audit["error"] = type(exc).__name__
     finally:
-        try:
-            ai.client.post(f"{ai.url}/api/generate", json={"model": ai.model, "keep_alive": 0}, timeout=20)
-        except Exception:
-            pass
+        # A model kept in GPU memory serves the next check at once; one in RAM is freed for others.
+        if getattr(ai, "keep_alive", "30s") == "30s":
+            try:
+                ai.client.post(
+                    f"{ai.url}/api/generate", json={"model": ai.model, "keep_alive": 0}, timeout=20
+                )
+            except Exception:
+                pass
     if not alignment["passed"]:
         verdict.repair = "captions"
         verdict.reasons = verdict.reasons[:11]

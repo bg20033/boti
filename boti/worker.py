@@ -67,10 +67,36 @@ class WorkerConfig(BaseModel):
         return value.rstrip("/")
 
 
-def gpu_info() -> dict:
-    """NVIDIA card name and memory, or {} when there is none."""
-    if not shutil.which("nvidia-smi"):
+def windows_gpu() -> dict:
+    """Largest graphics card on Windows, any vendor (an AMD card runs the AI through Vulkan)."""
+    try:
+        import winreg
+    except ImportError:
         return {}
+    base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    best = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root:
+            for index in range(64):
+                try:
+                    with winreg.OpenKey(root, winreg.EnumKey(root, index)) as key:
+                        name = winreg.QueryValueEx(key, "DriverDesc")[0]
+                        memory = winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")[0]
+                except OSError:
+                    continue
+                if type(memory) is int and memory > best.get("bytes", 0):
+                    best = {"name": name, "bytes": memory}
+    except OSError:
+        return {}
+    if not best:
+        return {}
+    return {"name": best["name"], "vram_gb": round(best["bytes"] / 1024**3, 1)}
+
+
+def gpu_info() -> dict:
+    """Graphics card name and memory, or {} when there is none."""
+    if not shutil.which("nvidia-smi"):
+        return windows_gpu() if platform.system() == "Windows" else {}
     try:
         output = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
@@ -317,6 +343,9 @@ class Worker:
             return repair_metadata(payload, paths[payload["segment_id"]], self.config)
         if task["kind"] == "render":
             destination = directory / "output.mp4"
+            segments = self.clip_captions(payload, paths[payload["segment_id"]])
+            if segments is not None:
+                payload = {**payload, "segments": segments}
             result = render(
                 paths[payload["segment_id"]],
                 destination,
@@ -324,8 +353,36 @@ class Worker:
                 self.hardware["encoder"],
                 paths.get(payload.get("logo_id")),
             )
+            if segments is not None:
+                result["segments"] = segments
             return {**result, "output": str(destination)}
         raise ValueError("Unknown task kind")
+
+    def clip_captions(self, payload, segment) -> list | None:
+        """Captions from the clip's own audio, transcribed before the first render.
+
+        Captions taken from the long VOD chunk drift by words; the final check then rejects the clip
+        and it is rendered a second time after the same retranscription. On a GPU this costs a few
+        seconds, so it is done up front. None keeps the existing captions (CPU, no speech, errors)."""
+        if self.config.whisper_device != "cuda" or not (payload.get("rules") or {}).get("captions", True):
+            return None
+        if not payload.get("segments"):
+            return None  # No speech was found in this moment; nothing to correct.
+        try:
+            detected = transcribe(
+                segment,
+                self.config.whisper_model,
+                self.config.whisper_device,
+                language=payload.get("language"),
+                vocabulary=payload.get("vocabulary", ""),
+            )["segments"]
+        except Exception as exc:  # GPU busy or out of memory: render with the existing captions.
+            log.warning("Titrat nuk u ritranskriptuan para renderimit: %s", type(exc).__name__)
+            return None
+        finally:
+            if self.hardware.get("gpu", {}).get("vram_gb", 0) < 10:
+                release_whisper()  # A small card is needed by the AI model next to this render.
+        return detected or None
 
     def ai_stays_loaded(self) -> bool:
         """A model fully in GPU memory holds no RAM, so reloading it for every task only wastes time.

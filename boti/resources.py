@@ -61,4 +61,16 @@ def ai_memory_blocked(hardware):
         value = hardware.get(key, 0)
         if type(value) in (int, float) and math.isfinite(value):
             releasable += max(0, value)
-    return available + releasable < 6
+    return available + releasable < ai_ram_needed_gb(hardware)
+
+
+def ai_ram_needed_gb(hardware) -> float:
+    """The AI model needs ~6 GB of RAM on the CPU but little when it lives in GPU memory. An
+    unmeasured model on a card with room for it counts as on the GPU until Ollama reports otherwise."""
+    share = hardware.get("ai_gpu_percent")
+    vram = (hardware.get("gpu") or {}).get("vram_gb", 0)
+    if type(share) in (int, float):
+        on_gpu = share >= 90
+    else:
+        on_gpu = type(vram) in (int, float) and vram >= 6
+    return 2.5 if on_gpu else 6

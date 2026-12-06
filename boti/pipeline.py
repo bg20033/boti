@@ -799,6 +799,24 @@ class Pipeline:
             shutil.copyfile(original, target)
         return self.store.add_asset(job_id, target)["id"]
 
+    def adopt_clip_captions(self, clip, version, segments):
+        """Keep the captions a worker transcribed from the clip's own audio before rendering, so the
+        final check compares the video with exactly what was burned into it."""
+        meta = json.loads(clip["metadata"])
+        if meta.get("segments") == segments:
+            return clip
+        meta["segments"] = segments
+        encoded = encode(meta)
+        with self.store.connect(immediate=True) as db:
+            db.execute(
+                "UPDATE clips SET metadata=? WHERE id=? AND current_version=?", (encoded, clip["id"], version)
+            )
+            db.execute(
+                "UPDATE clip_versions SET metadata=? WHERE clip_id=? AND version=?",
+                (encoded, clip["id"], version),
+            )
+        return {**clip, "metadata": encoded}
+
     def accept_renders(self, job):
         from boti.campaigns import campaign_for_job
 
@@ -813,6 +831,13 @@ class Pipeline:
         ):
             payload, result = json.loads(task["payload"]), json.loads(task["result"])
             clip = self.store.one("SELECT * FROM clips WHERE id=?", (payload["clip_id"],))
+            # Only while this very render is being accepted; later caption edits by people stay.
+            if (
+                result.get("segments")
+                and clip["status"] == "rendering"
+                and clip["current_version"] == payload.get("version", 1)
+            ):
+                clip = self.adopt_clip_captions(clip, payload.get("version", 1), result["segments"])
             if job.get("review_mode") == "automatic":
                 version = payload.get("version", 1)
                 if clip["current_version"] == version and clip["status"] == "rendering":

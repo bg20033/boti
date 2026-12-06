@@ -108,6 +108,11 @@ CREATE INDEX IF NOT EXISTS assets_job ON assets(job_id);
 """
 
 
+# Kinds a much slower PC leaves to a faster one: AI on the CPU, or Whisper on the CPU next to GPUs
+# that transcribe 20x faster. Rendering is not included; its speed mostly reflects parallel load.
+SLOW_KINDS = ("analyze", "quality", "transcribe", "repair")
+
+
 def recent_speeds(db, kinds, since, samples=5) -> dict[tuple[str, str], float]:
     """Median seconds of each PC's latest `samples` finished tasks per kind, for PCs with that many
     since `since`. The median of recent work follows a fixed GPU at once and ignores one odd task."""
@@ -421,13 +426,11 @@ class Store:
         timings a PC is not excluded, so it gets new work and is measured again."""
         cached = getattr(self, "_ai_speed", None)
         if not cached or now - cached[0] > 300:
-            speeds = recent_speeds(
-                db, ("analyze", "quality"), now - self.SLOW_AI_WINDOW, self.SLOW_AI_MIN_SAMPLES
-            )
+            speeds = recent_speeds(db, SLOW_KINDS, now - self.SLOW_AI_WINDOW, self.SLOW_AI_MIN_SAMPLES)
             self._ai_speed = cached = (now, speeds)
         speeds = cached[1]
         slow = set()
-        for kind in ("analyze", "quality"):
+        for kind in SLOW_KINDS:
             mine = speeds.get((worker_id, kind))
             rivals = [
                 seconds
@@ -484,7 +487,7 @@ class Store:
                 for revision in range(RENDER_REVISION + 1)
             ]
             capabilities = free_kinds(mine, set().union(*by_revision), worker["hardware"])
-            if capabilities & {"analyze", "quality"}:
+            if capabilities & set(SLOW_KINDS):
                 # Eligibility of every PC regardless of its current load: a fast PC that is merely
                 # busy will be free in a minute, while a slow one takes many minutes per AI task.
                 eligible = eligible_capabilities(
