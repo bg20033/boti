@@ -6,6 +6,7 @@ the weakest link is the one that limits everything after it.
 """
 
 import json
+import re
 import shutil
 import time
 
@@ -287,7 +288,23 @@ def diagnose(store, now=None):
 
     # ---- Workers ------------------------------------------------------------------------------
     if online:
-        usage = {w["id"]: busy.get(w["id"], 0) / (WINDOW_DAYS * 86400) for w in online}
+        # The last day only, per slot: a week-long average keeps reporting idle PCs long after the
+        # queue was fixed, and a PC running two tasks at once is not "busy 200%".
+        day = {
+            row["worker_id"]: row["seconds"] or 0
+            for row in store.all(
+                """SELECT worker_id,sum(min(finished,?)-max(started,?)) seconds FROM tasks
+                WHERE status='complete' AND finished>? AND started IS NOT NULL
+                AND worker_id IS NOT NULL GROUP BY worker_id""",
+                (now, now - 86400, now - 86400),
+            )
+        }
+
+        def slots(worker):
+            value = json.loads(worker["hardware"] or "{}").get("slots")
+            return value if isinstance(value, int) and value > 0 else 1
+
+        usage = {w["id"]: min(1.0, day.get(w["id"], 0) / (86400 * slots(w))) for w in online}
         average = sum(usage.values()) / len(usage)
         empty_days = (
             WINDOW_DAYS
@@ -301,10 +318,10 @@ def diagnose(store, now=None):
                     "idle_workers",
                     "high",
                     "compute",
-                    f"PC-të rrinë kot {1 - average:.0%} të kohës",
+                    f"PC-të rrinë kot {1 - average:.0%} të kohës (24 orët e fundit)",
                     [
                         ", ".join(f"{name} {share:.0%}" for name, share in usage.items())
-                        + " e kohës në punë.",
+                        + " e kapacitetit në punë gjatë 24 orëve të fundit.",
                         f"{empty_days} nga {WINDOW_DAYS} ditët e fundit pa asnjë klip të ri.",
                         "Nuk mungon fuqia e PC-ve: mungojnë VOD-et e shkarkuara.",
                     ],
@@ -323,7 +340,10 @@ def diagnose(store, now=None):
         if not gpu.get("name"):
             continue
         problems, fixes = [], []
-        if hardware.get("whisper_device") == "cpu":
+        # Whisper's GPU path needs CUDA. An AMD/Intel card cannot run it, so Whisper on the CPU
+        # there is expected, not a fault (its AI model still uses the card through Ollama).
+        nvidia = bool(re.search(r"nvidia|geforce|rtx|gtx|quadro|tesla", gpu["name"], re.I))
+        if hardware.get("whisper_device") == "cpu" and nvidia:
             problems.append(
                 f"Whisper punon në CPU edhe pse ka {gpu['name']}"
                 + (f": {hardware['gpu_error']}" if hardware.get("gpu_error") else ".")
@@ -340,34 +360,58 @@ def diagnose(store, now=None):
                 f"Në {worker['id']} ekzekuto 'ollama ps' dhe 'nvidia-smi'. Mbyll programet që zënë "
                 "memorien e kartës, ose rinis Ollama-n (systemctl restart ollama) që ta rilexojë GPU-në."
             )
+            if gpu.get("vram_gb", 99) < 10:
+                fixes.append(
+                    "Në kartat e vogla (6–8 GB) modeli hyn i tëri me 'sudo systemctl edit ollama': "
+                    "Environment=OLLAMA_FLASH_ATTENTION=1 dhe Environment=OLLAMA_KV_CACHE_TYPE=q8_0, "
+                    "pastaj 'sudo systemctl restart ollama'."
+                )
         if problems:
+            # Whisper idle on an NVIDIA card wastes it entirely; a partly offloaded model only slows AI.
+            whisper_idle = any(problem.startswith("Whisper") for problem in problems)
             findings.append(
                 finding(
                     f"gpu_unused_{worker['id']}",
-                    "high",
+                    "high" if whisper_idle else "medium",
                     "compute",
                     f"{worker['id']} nuk e shfrytëzon GPU-në",
                     problems,
                     fixes,
                 )
             )
-    stale = [w["id"] for w in workers if (w["last_seen"] or 0) < now - 3600]
+    never = [w["id"] for w in workers if not w["last_seen"] or w["last_seen"] < 86400 * 365]
+    stale = [w["id"] for w in workers if (w["last_seen"] or 0) < now - 3600 and w["id"] not in never]
     if stale:
-        never = [w["id"] for w in workers if not w["last_seen"] or w["last_seen"] < 86400 * 365]
+        # A PC that worked before and stopped: its share of the work is missing.
         findings.append(
             finding(
                 "offline_workers",
                 "medium",
                 "compute",
                 f"{len(stale)} PC janë offline",
-                [f"{name}: " + ("nuk është lidhur kurrë" if name in never else "offline") for name in stale],
+                [f"{name}: offline" for name in stale],
                 [
                     "Nise worker-in në ato PC (README, seksioni i workerave) ose fshiji nga lista.",
                     "Më shumë PC shkurtojnë radhën kur një VOD i gjatë ndahet në shumë pjesë.",
                 ],
             )
         )
-    from boti.db import recent_speeds
+    if never:
+        # Registered but never started: nothing was lost, it is spare capacity waiting to be set up.
+        findings.append(
+            finding(
+                "unused_workers",
+                "low",
+                "compute",
+                f"{len(never)} PC të regjistruara s'janë lidhur kurrë",
+                [f"{name}: nuk është lidhur kurrë" for name in never],
+                [
+                    "Nise worker-in në ato PC (README, seksioni i workerave) për më shumë fuqi, "
+                    "ose fshiji nga lista nëse nuk do t'i përdorësh."
+                ],
+            )
+        )
+    from boti.db import SLOW_KINDS, recent_speeds
 
     # The latest tasks only: a PC whose GPU was fixed an hour ago is no longer slow.
     with store.connect() as db:
@@ -387,7 +431,8 @@ def diagnose(store, now=None):
                 findings.append(
                     finding(
                         f"slow_{row['worker_id']}_{kind}",
-                        "medium",
+                        # The main already routes these kinds to the much faster PC by itself.
+                        "low" if kind in SLOW_KINDS else "medium",
                         "compute",
                         f"{row['worker_id']} bën {KIND_NAMES[kind]} "
                         f"{row['seconds'] / fastest['seconds']:.0f}× më ngadalë",

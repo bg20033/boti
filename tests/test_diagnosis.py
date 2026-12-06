@@ -122,9 +122,11 @@ def test_database_locked_failures_say_the_code_fix_landed_and_ask_for_a_retry(st
 
 def test_never_connected_pcs_are_listed(store):
     store.heartbeat("pc-1", ["render"], {})
-    item = next(item for item in diagnose(store)["findings"] if item["key"] == "offline_workers")
-    assert "pc-3: nuk është lidhur kurrë" in item["evidence"]
+    found = {item["key"]: item for item in diagnose(store)["findings"]}
+    item = found["unused_workers"]
+    assert "pc-3: nuk është lidhur kurrë" in item["evidence"] and item["severity"] == "low"
     assert not any(line.startswith("pc-1") for line in item["evidence"])
+    assert "offline_workers" not in found  # Nothing that once worked has stopped.
 
 
 def test_findings_are_ordered_by_severity_and_lower_the_score(store):

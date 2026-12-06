@@ -209,3 +209,24 @@ def test_a_cpu_whisper_pc_with_little_ram_analyses_but_leaves_final_checks_to_ot
     assert not ai_memory_blocked(main) and quality_memory_blocked(main)
     assert not quality_memory_blocked({**main, "available_ram_gb": 6.0})
     assert not quality_memory_blocked({**main, "whisper_device": "cuda"})
+
+
+def test_whisper_on_the_cpu_of_an_amd_pc_is_expected_not_a_fault(store):
+    store.heartbeat(
+        "main-local",
+        ["transcribe", "analyze"],
+        {
+            "gpu": {"name": "AMD Radeon RX 6600", "vram_gb": 8.0},
+            "whisper_device": "cpu",
+            "ai_gpu_percent": 100,
+        },
+    )
+    store.heartbeat(
+        "pc-1",
+        ["analyze"],
+        {"gpu": {"name": "RTX 2060", "vram_gb": 6.0}, "whisper_device": "cuda", "ai_gpu_percent": 76},
+    )
+    found = {item["key"]: item for item in diagnose(store)["findings"]}
+    assert "gpu_unused_main-local" not in found
+    partly = found["gpu_unused_pc-1"]
+    assert partly["severity"] == "medium" and any("OLLAMA_FLASH_ATTENTION" in fix for fix in partly["fixes"])
